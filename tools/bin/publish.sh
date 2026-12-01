@@ -76,6 +76,11 @@ for f in "$ROOT"/winuae/work-template/*; do
     copy "winuae/work-template/$(basename "$f")"
 done
 
+# --- screenshots for README.md (the port running, captured from WinUAE) -----
+for f in "$ROOT"/docs/screenshots/*.png; do
+    [ -f "$f" ] && copy "docs/screenshots/$(basename "$f")"
+done
+
 # --- front matter ----------------------------------------------------------
 copy README.md
 copy LICENSE

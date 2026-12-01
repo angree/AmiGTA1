@@ -9,11 +9,18 @@ Not PiStorm, not Vampire, not Emu68.
 It contains no game code and no game data. You supply your own copy of GTA and
 the port converts it on your own machine.
 
-Current release: **v0.7.0 — all six levels, trains, ambulances and fire
-engines, the original's arrest, AROS and MorphOS.** Two archives:
-`AmiGTA-v0.7.0-68k` (AmigaOS 3.1+, AROS 68k) and `AmiGTA-v0.7.0-MorphOS`
-(native PPC). The notes below are from v0.4.0 and still hold; the release
-page and the README inside the archive list what is new.
+Current release: **v0.7.2 — district and pickup names on screen, death in
+an exploding car, the pause screen's info line, HUD and sound fixes.**
+Archive `AmiGTA-v0.7.2-68k` (AmigaOS 3.1+, AROS 68k, and MorphOS through its
+68k emulation); the latest native PowerPC build is v0.7.1's
+`AmiGTA-v0.7.1-MorphOS`. The notes below are from v0.4.0 and still hold; the
+release page and the README inside the archive list what is new.
+
+| | | |
+|---|---|---|
+| ![Driving through Central Hackenslash, a job on the pager](docs/screenshots/amigta-district.png) | ![Under the bridge](docs/screenshots/amigta-street.png) | ![Traffic](docs/screenshots/amigta-traffic.png) |
+
+*AmigaOS 3.1, 68020, AGA, in WinUAE - the game in its own Workbench screen.*
 
 Thanks to **stefkos** for the first native MorphOS/PowerPC build (v0.6.1,
 pull request #2); its sources stay in the tree as `native/morphos_gfx.c`,
