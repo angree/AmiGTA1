@@ -18,7 +18,7 @@ release page and the README inside the archive list what is new.
 
 | | | |
 |---|---|---|
-| ![Driving through Central Hackenslash, a job on the pager](docs/screenshots/amigta-district.png) | ![Under the bridge](docs/screenshots/amigta-street.png) | ![Traffic](docs/screenshots/amigta-traffic.png) |
+| ![Driving through Central Hackenslash, a job on the pager](screenshots/amigta-district.png) | ![Under the bridge](screenshots/amigta-street.png) | ![Traffic](screenshots/amigta-traffic.png) |
 
 *AmigaOS 3.1, 68020, AGA, in WinUAE - the game in its own Workbench screen.*
 

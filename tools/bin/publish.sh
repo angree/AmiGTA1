@@ -77,8 +77,8 @@ for f in "$ROOT"/winuae/work-template/*; do
 done
 
 # --- screenshots for README.md (the port running, captured from WinUAE) -----
-for f in "$ROOT"/docs/screenshots/*.png; do
-    [ -f "$f" ] && copy "docs/screenshots/$(basename "$f")"
+for f in "$ROOT"/screenshots/*.png; do
+    [ -f "$f" ] && copy "screenshots/$(basename "$f")"
 done
 
 # --- front matter ----------------------------------------------------------
