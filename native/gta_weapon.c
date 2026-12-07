@@ -34,6 +34,17 @@ int gta_weapons_alive(const gta_weapons *w)
     return n;
 }
 
+int gta_weapons_frame(gta_weapons *w)
+{
+    w->gf_acc += 7;
+    w->gf = 0;
+    if (w->gf_acc >= 15) {
+        w->gf_acc -= 15;
+        w->gf = 1;
+    }
+    return w->gf;
+}
+
 int gta_weapons_cooldown(int weapon)
 {
     switch (weapon) {
@@ -57,7 +68,7 @@ static void splat(gta_weapons *w, long x, long y, int layer)
  * two ticks a frame; the damage is dealt once, here, and the sprites are only
  * what it looks like afterwards. */
 /* A fire on the ground at (x,y): the next free slot, or the oldest. */
-static void fire_light(gta_weapons *w, long x, long y, int layer)
+static void fire_light(gta_weapons *w, long x, long y, int layer, int ticks)
 {
     int i, pick = 0;
     for (i = 0; i < GTA_MAX_FIRES; i++) {
@@ -67,7 +78,7 @@ static void fire_light(gta_weapons *w, long x, long y, int layer)
     w->f[pick].x = x;
     w->f[pick].y = y;
     w->f[pick].layer = layer;
-    w->f[pick].ticks = GTA_FIRE_TICKS;
+    w->f[pick].ticks = ticks;
     w->f[pick].frame = 0;
     w->f[pick].frame_tick = 0;
     w->stat_fires++;
@@ -142,8 +153,8 @@ void gta_weapons_explode_face(gta_weapons *w, int bx, int by, int layer,
     default: oy =  (20L << 16); sx = 10L << 16; break;     /* south */
     }
     gta_weapons_explode(w, cx + ox, cy + oy, layer, peds, tr, sc, by_player);
-    fire_light(w, cx + ox + sx, cy + oy + sy, layer);
-    fire_light(w, cx + ox - sx, cy + oy - sy, layer);
+    fire_light(w, cx + ox + sx, cy + oy + sy, layer, GTA_FIRE_TICKS);
+    fire_light(w, cx + ox - sx, cy + oy - sy, layer, GTA_FIRE_TICKS);
     if (wx) *wx = cx + ox;
     if (wy) *wy = cy + oy;
 }
@@ -211,6 +222,15 @@ void gta_weapons_explode(gta_weapons *w, long x, long y, int layer,
              * it goes up a moment later, which is the chain reaction. */
             c->damage = GTA_CAR_WRECKED;
             c->dmg_bits |= GTA_DELTA_DMG_MASK;
+            c->culprit = (unsigned char)(by_player != 0);
+            /* ...and it goes up TEN GAME FRAMES later, not after the long
+             * burn a car you shot gets (GTA_CAR_FUSE, the developer's
+             * warning time). The original's blast sets car+0x10d = 10
+             * (CARDAMAGE.md); GTA8.EXE was measured going off 10 frames
+             * after the car whose blast caught it. Inside the 13-frame
+             * streak window, so a chain doubles as it does there. */
+            if (c->fuse == 0)
+                c->fuse = GTA_BLAST_FUSE;
         }
     }
 }
@@ -303,9 +323,27 @@ static void wreck_sweep(gta_weapons *w, gta_peds *peds, gta_traffic *tr,
         printf("gta: car %d (model %d) blew up at (%ld,%ld)\n", i, c->model,
                c->x >> 16, c->y >> 16);
         gta_weapons_wreck_car(w, &t->cars[c->model], c->x, c->y, c->face,
-                              c->layer, peds, tr, sc, 0);
-        if (sc)
-            gta_score_add(sc, 100);
+                              c->layer, peds, tr, sc, c->culprit);
+        /* THE WRECK PAYS ONLY IF HE DID IT, AND ONLY NEAR HIM.
+         * the original's routine l.98-125: no culprit, no score; a police car (models
+         * 4 and 0x20) scores type 0x28, the ambulance 0x29, the fire engine
+         * 0x2a (300 each), anything else 0x14 (100), through the streak, so
+         * a chain doubles: 100, 200, 400. And GTA8.EXE pays nothing for a
+         * wreck eight or more blocks from him (measured in DOSBox-X by
+         * Payphone City's author: 7 pays, 8 does not, across and up the
+         * screen alike). The port paid 100 for every car that blew up. */
+        if (sc && c->culprit && w->pl_active) {
+            long ddx = (c->x - w->pl_x) >> 16, ddy = (c->y - w->pl_y) >> 16;
+            if (ddx < 0) ddx = -ddx;
+            if (ddy < 0) ddy = -ddy;
+            if (ddx < GTA_WRECK_PAY_PX && ddy < GTA_WRECK_PAY_PX) {
+                int ty = (c->model == 4 || c->model == 0x20) ? 0x28
+                       : c->model == 5 ? 0x29 : c->model == 0x2a ? 0x2a
+                       : 0x14;
+                long a = gta_score_event(sc, ty, 0);
+                printf("gta: wreck pays %ld (type 0x%x)\n", a, ty);
+            }
+        }
         /* AND THE WRECK STAYS. It used to be `c->done = 1` - deleted where it
          * stood - so blowing a car up REMOVED it from the street instead of
          * blocking the street with it. Now it sits there, burnt, solid and
@@ -430,9 +468,13 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
 {
     int i;
 
-    for (i = 0; i < GTA_MAX_SPLATS; i++)
-        if (w->s[i].ticks > 0)
-            w->s[i].ticks--;
+    /* Splats and projectiles live in game frames (gta_weapons_frame);
+     * the fires, explosions and wrecks below were converted to 50 Hz ticks
+     * already and keep running on every tick. */
+    if (w->gf)
+        for (i = 0; i < GTA_MAX_SPLATS; i++)
+            if (w->s[i].ticks > 0)
+                w->s[i].ticks--;
 
     /* THE FIRES: they burn down, they animate, and they hurt. A ped within
      * reach catches; a car standing in one takes five points every few
@@ -475,6 +517,8 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
 
     wreck_sweep(w, peds, tr, t, sc);
 
+    if (!w->gf)
+        return;                         /* projectiles step per game frame */
     for (i = 0; i < GTA_MAX_BULLETS; i++) {
         gta_bullet *b = &w->b[i];
         long ox, oy;
@@ -572,6 +616,7 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
             ci = car_at(tr, t, b->x, b->y, b->layer);
             if (ci >= 0 && !tr->cars[ci].invuln) {
                 tr->cars[ci].damage += 15;
+                if (b->owner < 0) tr->cars[ci].culprit = 1;
                 tr->cars[ci].dmg_bits |= 1UL << gta_car_panel_delta(
                     &t->cars[tr->cars[ci].model], tr->cars[ci].x,
                     tr->cars[ci].y, tr->cars[ci].face, b->x, b->y);
@@ -629,10 +674,18 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
                 if (b->kind == GTA_PROJ_ROCKET) {
                     tr->cars[ci].damage = GTA_CAR_WRECKED;
                     tr->cars[ci].dmg_bits |= GTA_DELTA_DMG_MASK;
+                    tr->cars[ci].culprit = (unsigned char)(b->owner < 0);
+                    /* the rocket's car goes up with the blast's, not after
+                     * the long burn: GTA8.EXE blows it up the next frame */
+                    if (tr->cars[ci].fuse == 0)
+                        tr->cars[ci].fuse = GTA_BLAST_FUSE;
                     gta_weapons_explode(w, b->x, b->y, b->layer, peds, tr, sc,
                             b->owner < 0);
+                    /* NO +100 FOR THE HIT. The original pays it only when
+                     * the car survives the rocket (`car+0xf7 != 100` after
+                     * the hit, WEAPONS.md) - which is only ever the tank;
+                     * the wreck pays its own, once (wreck_sweep). */
                     if (sc && b->owner < 0) {
-                        gta_score_add(sc, 100);
                         gta_score_crime(sc, GTA_CRIME_FIREARM);
                         if (tr->cars[ci].model == GTA_COP_MODEL)
                             gta_score_force_level(sc, 1);
@@ -643,6 +696,7 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
                     tr->cars[ci].damage += gta_weapons_bullet_damage(
                             &t->cars[tr->cars[ci].model],
                             tr->cars[ci].damage);
+                    if (b->owner < 0) tr->cars[ci].culprit = 1;
                     tr->cars[ci].dmg_bits |= 1UL << gta_car_panel_delta(
                         &t->cars[tr->cars[ci].model], tr->cars[ci].x,
                         tr->cars[ci].y, tr->cars[ci].face, b->x, b->y);
@@ -678,17 +732,14 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
                 printf("gta: rocket burst on %s at block (%d,%d,%d)\n",
                        g == GTA_GROUND_WATER ? "water" : "a wall",
                        bx, by, b->layer);
-                /* AND THE FIRES IT LEAVES: three, on the ground this side of
-                 * the wall - a step back along the rocket's line and a
-                 * little either way - not on water. */
+                /* AND THE FIRE IT LEAVES: ONE, on the ground a step back
+                 * along the rocket's line, burning about 22 s - measured in
+                 * GTA8.EXE (Payphone City's M6B_PROBES, tank and rocket
+                 * alike). The port lit three for 5 s. */
                 if (g == GTA_GROUND_BUILDING) {
                     long fx = ox - (((long)gta_sin(b->heading)) << 2) * 10;
                     long fy = oy + (((long)gta_cos(b->heading)) << 2) * 10;
-                    long sx = (((long)gta_cos(b->heading)) << 2) * 10;
-                    long sy = (((long)gta_sin(b->heading)) << 2) * 10;
-                    fire_light(w, fx, fy, b->layer);
-                    fire_light(w, fx + sx, fy + sy, b->layer);
-                    fire_light(w, fx - sx, fy - sy, b->layer);
+                    fire_light(w, fx, fy, b->layer, GTA_WALL_FIRE_TICKS);
                 }
             } else if (b->kind == GTA_PROJ_BULLET) {
                 splat(w, b->x, b->y, b->layer);

@@ -1541,6 +1541,7 @@ static int park_band(gta_traffic *tr, const gta_map *m,
                  * that nobody could get into and that swept up on the wrong
                  * radius. */
                 car->wrecked = 0;
+                car->culprit = 0;
                 car->damage = 0;
                 car->dmg_bits = 0;
                 car->fuse = 0;
@@ -2233,20 +2234,26 @@ static void box_build(const gta_nav *nav);
  * >> 3 groups eight blocks together, which is about one city block of the map,
  * so the four stop lines of ONE junction always agree with each other - they
  * are what has to be consistent, and they are within a few blocks. */
+/* 1 green, 2 amber, 0 red, for the approach along x (east-west) or y. The
+ * north-south axis has green over frames 0..95 of the cycle and the
+ * east-west axis over 176..271; each has amber the 40 frames either side. */
+static int light_phase(const gta_traffic *tr, int along_x)
+{
+    unsigned long p = (tr->tick * 7UL / 15UL) % (unsigned long)GTA_LIGHT_CYCLE;
+    if (along_x)
+        p = (p + GTA_LIGHT_CYCLE / 2) % (unsigned long)GTA_LIGHT_CYCLE;
+    if (p < GTA_LIGHT_GREEN)
+        return 1;
+    if (p < GTA_LIGHT_GREEN + GTA_LIGHT_AMBER ||
+        p >= GTA_LIGHT_CYCLE - GTA_LIGHT_AMBER)
+        return 2;
+    return 0;
+}
+
 int gta_traffic_light_green(const gta_traffic *tr, int bx, int by, int along_x)
 {
-    unsigned long cycle = (unsigned long)GTA_LIGHT_PHASE * 2UL;
-    unsigned long off   = (((unsigned long)((bx >> 3) + (by >> 3))) & 1UL)
-                          * (unsigned long)GTA_LIGHT_PHASE;
-    unsigned long p     = (tr->tick + off) % cycle;
-    int ew = (p < (unsigned long)GTA_LIGHT_PHASE);   /* east-west has it */
-
-    /* The amber at the end of a phase is all-red: nobody new enters the box
-     * while whatever is inside it clears. */
-    if ((p % (unsigned long)GTA_LIGHT_PHASE) >=
-        (unsigned long)(GTA_LIGHT_PHASE - GTA_LIGHT_AMBER))
-        return 0;
-    return along_x ? ew : !ew;
+    (void)bx; (void)by;                 /* one cycle for the whole city */
+    return light_phase(tr, along_x) == 1;
 }
 
 /* Is this block a stop line for a car heading `angle`?
@@ -9319,7 +9326,7 @@ int gta_traffic_ram(gta_traffic *tr, long px, long py, int pface,
             if (dmg_p < 1) dmg_p = 1;
             if (dmg_o > 100) dmg_o = 100;
             if (dmg_p > 100) dmg_p = 100;
-            if (!o->invuln) o->damage += (int)dmg_o;
+            if (!o->invuln) { o->damage += (int)dmg_o; o->culprit = 1; }
             tr->pl_damage += (int)dmg_p;
             /* ...and it dents the panel the other body was against, which is
              * what the player sees: a car rammed in the tail carries a
@@ -10443,17 +10450,8 @@ int gta_traffic_lights_scan(gta_traffic *tr, const gta_map *m)
 
 int gta_traffic_light_state(const gta_traffic *tr, int bx, int by, int along_x)
 {
-    unsigned long cycle = (unsigned long)GTA_LIGHT_PHASE * 2UL;
-    unsigned long off   = (((unsigned long)((bx >> 3) + (by >> 3))) & 1UL)
-                          * (unsigned long)GTA_LIGHT_PHASE;
-    unsigned long p     = (tr->tick + off) % cycle;
-    int ew = (p < (unsigned long)GTA_LIGHT_PHASE);
-    int mine = along_x ? ew : !ew;
-    if (!mine) return 0;
-    if ((p % (unsigned long)GTA_LIGHT_PHASE) >=
-        (unsigned long)(GTA_LIGHT_PHASE - GTA_LIGHT_AMBER))
-        return 2;
-    return 1;
+    (void)bx; (void)by;
+    return light_phase(tr, along_x);
 }
 
 int gta_traffic_cop_model(const gta_traffic *tr)

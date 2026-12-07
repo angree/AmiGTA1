@@ -1,0 +1,30 @@
+wait 30
+goto 62 74
+face 0
+wait 10
+weapon 2 30
+fire 100
+wait 30
+weapon 1 30
+fire 100
+wait 30
+park 0 -30 -90 64
+park 0 0 -90 64
+park 0 30 -90 64
+weapon 3 5
+wait 10
+fire 2
+wait 200
+goto 62 80
+face 0
+wait 10
+park 0 0 -40 0
+wait 5
+enter
+wait 120
+park 0 -16 0 0
+park 0 16 0 0
+wait 10
+enter
+wait 60
+wait 10

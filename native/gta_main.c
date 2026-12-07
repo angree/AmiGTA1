@@ -870,7 +870,7 @@ static void script_arrow(void *ctx, int on, long wx, long wy)
  * one place, so there is nowhere for a fourth thing to be forgotten. */
 /* The version goes on the screen's title bar, where a tester can read it
  * without a log. Bump it here and nowhere else. */
-#define GTA_VERSION "v0.7.2"
+#define GTA_VERSION "v0.7.7"
 /* The native MorphOS build says so on its title bar; the 68k build is the
  * same program on AmigaOS, AROS and MorphOS's 68k emulation. */
 #ifdef __MORPHOS__
@@ -8575,12 +8575,17 @@ int main(void)
                         handbrake = 0;
                         up = down = left = right = 0;
                         if (blocked_) {
-                            /* EJECTED OVER THE ROOF: put on the car half way
-                             * along its front half, facing the flank the
-                             * door is NOT on, and into the vault - the
-                             * original's state 0x73 with speed 4. The car
-                             * is parked first so the vault's probe finds
-                             * it under him. */
+                            /* OUT OVER THE BONNET: put on the car half way
+                             * along its front half and into the vault - the
+                             * original's state 0x73 with speed 4 - heading
+                             * STRAIGHT FORWARD along the car. This faced
+                             * the flank the door is not on, across the roof;
+                             * GTA8.EXE keeps the door shut and goes out over
+                             * the front on every vehicle, bus included
+                             * (filmed in DOSBox-X: Payphone City's
+                             * M6B_PROBES, "Blocked-door exit"). The car is
+                             * parked first so the vault's probe finds it
+                             * under him. */
                             long fx = gta_sin(a_), fy = -gta_cos(a_);
                             long hl = gta_car_world_len(ci_) / 2;
                             if (!leave_car(veh.model, veh.ox, veh.oy, a_,
@@ -8589,7 +8594,8 @@ int main(void)
                                 printf("gta: fleet full, car lost\n");
                             player.x = veh.ox + fx * hl * 2;
                             player.y = veh.oy + fy * hl * 2;
-                            vault_head = (a_ - sgn_ * 64) & 255;
+                            vault_head = a_ & 255;
+                            (void)sgn_;
                             player.angle = vault_head;
                             vault = 2;
                             vault_step = vault_tick = vault_hold = 0;
@@ -9581,7 +9587,11 @@ int main(void)
                  * out, the peds around panicked, the ammo counted down and
                  * the weapon dropped to fists when it hits zero. Never
                  * from a car, never mid-animation. */
-                if (fire_cool > 0)
+                /* ...counted in the original's game frames, not ticks:
+                 * see gta_weapons_frame. The punch is converted already
+                 * (GTA_PUNCH_TICKS) and keeps the tick. */
+                gta_weapons_frame(&weapons);
+                if (fire_cool > 0 && weapons.gf)
                     fire_cool--;
                 if (punch_left > 0) {
                     punch_left--;
@@ -9602,7 +9612,8 @@ int main(void)
                     if (weapon == 0) {
                         if (punch_left == 0)
                             punch_left = GTA_PUNCH_TICKS * GTA_PED_PUNCH_FRAMES;
-                    } else if (fire_cool == 0 && ammo[weapon] > 0) {
+                    } else if (fire_cool == 0 && weapons.gf
+                               && ammo[weapon] > 0) {
                         if (gta_weapons_fire(&weapons, weapon, player.x,
                                              player.y, player.layer,
                                              player.angle,

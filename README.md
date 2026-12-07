@@ -9,9 +9,11 @@ Not PiStorm, not Vampire, not Emu68.
 It contains no game code and no game data. You supply your own copy of GTA and
 the port converts it on your own machine.
 
-Current release: **v0.7.2 — district and pickup names on screen, death in
-an exploding car, the pause screen's info line, HUD and sound fixes.**
-Archive `AmiGTA-v0.7.2-68k` (AmigaOS 3.1+, AROS 68k, and MorphOS through its
+Current release: **v0.7.7 — weapons at the original's rate, wreck and
+streak scoring, the original traffic-light cycle, out over the bonnet**
+(measured in GTA8.EXE by the author of
+[Payphone City](https://github.com/AlexHayton/payphone-city)).
+Archive `AmiGTA-v0.7.7-68k` (AmigaOS 3.1+, AROS 68k, and MorphOS through its
 68k emulation); the latest native PowerPC build is v0.7.1's
 `AmiGTA-v0.7.1-MorphOS`. The notes below are from v0.4.0 and still hold; the
 release page and the README inside the archive list what is new.

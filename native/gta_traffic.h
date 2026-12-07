@@ -688,14 +688,19 @@
  * which is what makes the near side of the crossing a stop line and the far
  * side just a piece of road - both carry the hint.
  *
- * THE CYCLE IS OURS, not the original's: the phase length and the amber gap
- * were picked to look right and are not read out of the game. What IS the
- * original's is where the lights are and which blocks they stop. Neighbouring
- * junctions are offset by half a cycle so the city does not blink in unison -
- * the offset comes from the block coordinates, so it costs nothing to store
- * and is the same on the host and on the Amiga. */
-#define GTA_LIGHT_PHASE  250      /* ticks of green for one axis, 5 s at 50 Hz */
-#define GTA_LIGHT_AMBER   30      /* all-red at the end of a phase, 0.6 s */
+ * THE CYCLE IS THE ORIGINAL'S, MEASURED. It used to be ours - 250 ticks a
+ * phase, 30 of all-red, neighbouring junctions half a cycle apart - because
+ * nothing read out of the game had given it up. GTA8.EXE was since filmed under
+ * DOSBox-X (Payphone City's M6B_PROBES, "Traffic light cycle"): every
+ * junction in the city shares ONE cycle, which starts with north-south
+ * green, and each approach shows green 96 game frames, amber 40, red 176,
+ * amber 40 - 352 frames, 15.1 s. As one axis goes from amber to red the
+ * other goes from red to amber, so the box is never green both ways and
+ * there is no all-red. Counted in the original's 23.333 Hz frames, from the
+ * port's 50 Hz tick (7 frames per 15 ticks). Amber stops a car either way. */
+#define GTA_LIGHT_GREEN   96      /* game frames */
+#define GTA_LIGHT_AMBER   40
+#define GTA_LIGHT_CYCLE  352      /* 2 * (96 + 40 + 40) */
 
 /* HOW FAR OFF A BLOCK'S CENTRE THE OUTER LANE SITS.
  *
@@ -1355,6 +1360,11 @@ typedef struct {
     /* SET_NO_COLLIDE (221): the original's car+0x11f = 99 - no damage from
      * a ram, a bullet or a fire. EXPLODE_CAR and a blast still destroy it. */
     unsigned char invuln;
+    /* WHO WROTE IT OFF: 1 = the player (his bullet, flame, rocket, ram, or a
+     * blast he set off), the original's car+0x132. Only such a wreck pays
+     * him (the original's routine l.98), and a blast passes it on, so a chain he
+     * started stays his. */
+    unsigned char culprit;
     /* THE SCRIPT'S DRIVERS (222, MISSIONS_CMDS_B.md). `locked`: LOCK_DOOR,
      * the original's car+0x237 - the player cannot get in. `mdest_*`: SENDTO,
      * the block a mission car drives itself to by road (the original's

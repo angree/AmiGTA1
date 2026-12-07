@@ -35,8 +35,9 @@
 #define GTA_SCORE_REASON_BURNED  8      /* base 10 */
 #define GTA_SCORE_REASON_BLOWN   2      /* base 3 */
 
-/* Thirteen of the original's frames, in the port's 50 Hz ticks. */
-#define GTA_SCORE_STREAK_TICKS  20
+/* Thirteen of the original's frames (23.333 Hz), in the port's 50 Hz ticks:
+ * 13 * 50 / 23.333 = 27.9. It was 20, which is 0.40 s against 0.56 s. */
+#define GTA_SCORE_STREAK_TICKS  28
 
 /* ---- THE WANTED LEVEL - Phase 5 item 5(b), the second half ------------
  *

@@ -108,7 +108,7 @@
  * ("slad strzalow zostaje na mapie", 2026-09-02), so here it is a brief
  * flash where the round struck. */
 #define GTA_MAX_SPLATS    16
-#define GTA_SPLAT_TICKS   8
+#define GTA_SPLAT_TICKS   5     /* game frames: 5 in GTA8.EXE (~214 ms) */
 
 /* The object types whose sprites the weapons draw - indices into the .til's
  * object table (gta_tiles.objects), which is the game's own object_info:
@@ -152,6 +152,9 @@ typedef struct {
  * in it; it burns for GTA_FIRE_TICKS. Drawn with the burning man's fire. */
 #define GTA_MAX_FIRES     8
 #define GTA_FIRE_TICKS    250
+#define GTA_BLAST_FUSE    21     /* 10 game frames in 50 Hz ticks */
+#define GTA_WRECK_PAY_PX  256  /* 8 blocks: GTA8.EXE pays at 7, not at 8 */
+#define GTA_WALL_FIRE_TICKS 1100   /* a rocket's wall fire: ~22 s (GTA8.EXE) */
 #define GTA_FIRE_REACH_PX 8
 #define GTA_FIRE_CAR_EVERY 4       /* +5 damage this often */
 typedef struct {
@@ -184,7 +187,20 @@ typedef struct {
     int  pl_active, pl_in_car, pl_layer, pl_hl, pl_hw;
     long pl_x, pl_y;
     int  pl_hit_bullets, pl_hit_car, pl_blast, pl_burn;
+
+    /* THE ORIGINAL'S GAME FRAME. Every constant above that counts frames -
+     * the cooldowns, the bullet's speed and 20-frame life, the rocket's
+     * speed-up, the flame's frames, the splat - is per 23.333 Hz game frame
+     * (three VGA frames), and the port ticks at 50 Hz. Counted per tick they
+     * ran 2.14 times fast: the machine gun at 50 rounds a second, measured
+     * in GTA8.EXE at one a game frame. `gf` is 1 on the ticks where a game
+     * frame falls: 7 of every 15, the same ratio gta_vehphys steps on. */
+    int  gf_acc, gf;
 } gta_weapons;
+
+/* Advance the game-frame clock; call once per 50 Hz tick, before anything
+ * fires or the projectiles move. Returns 1 on a game frame. */
+int gta_weapons_frame(gta_weapons *w);
 
 void gta_weapons_init(gta_weapons *w, const gta_tiles *t);
 void gta_weapons_set_pickups(gta_weapons *w, gta_pickups *pk);

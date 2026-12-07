@@ -1801,7 +1801,7 @@ static void ov_pass(gta_view *v, int z, int cbx, int cby)
     int lay = z;
     int rx, ry, dbx, dby, i;
 
-    if (!tr || !v->ov_on || lay < 0)
+    if (!tr || !(v->ov_on & 1) || lay < 0)
         return;
     if (!ov_pal_done)
         ov_palette(v->tiles);
@@ -1831,6 +1831,79 @@ static void ov_pass(gta_view *v, int z, int cbx, int cby)
         ov_square(v, z, cbx, cby, c->book_ax, c->book_ay,
                   ov_pal[1 + c->ov_col]);
     }
+}
+
+/* THE COLLISION BOXES, drawn over the cars (opts.txt `overlay 2`; 3 adds the
+ * reservation squares). "auta maja za duze hitboxy. zderzamy sie powietrzem"
+ * is a claim about two shapes that are never on screen together - the sprite
+ * and the box the traffic code tests - so this puts the second one on top of
+ * the first: the same centre, face and half-extents box_hit uses, projected
+ * exactly as gta_render_sprite projects the car. Anything of the outline
+ * that stands clear of the paint is box with no car under it. */
+static void ov_dot(gta_view *v, int x, int y, unsigned char col)
+{
+    if (x >= 0 && y >= 0 && x < v->dst_w && y < v->dst_h)
+        v->dst[(long)y * v->dst_pitch + x] = col;
+}
+
+static void ov_line(gta_view *v, int x0, int y0, int x1, int y1,
+                    unsigned char col)
+{
+    int dx = x1 - x0, dy = y1 - y0, n, k;
+    n = (dx < 0 ? -dx : dx);
+    if ((dy < 0 ? -dy : dy) > n) n = (dy < 0 ? -dy : dy);
+    if (n == 0) { ov_dot(v, x0, y0, col); return; }
+    if (n > 400) return;                /* off in the distance - not ours */
+    for (k = 0; k <= n; k++)
+        ov_dot(v, x0 + dx * k / n, y0 + dy * k / n, col);
+}
+
+static void ov_box(gta_view *v, int z, int cbx, int cby, long x, long y,
+                   int face, int hl, int hw, unsigned char col)
+{
+    long fx = (long)gta_sin(face) << 2, fy = (long)-gta_cos(face) << 2;
+    long rx = (long)gta_cos(face) << 2, ry = (long)gta_sin(face) << 2;
+    int sx[4], sy[4], k;
+    static const signed char sl[4] = { 1, 1, -1, -1 };
+    static const signed char sw[4] = { 1, -1, -1, 1 };
+
+    for (k = 0; k < 4; k++) {
+        long wx = x + fx * hl * sl[k] + rx * hw * sw[k];   /* 16.16 world px */
+        long wy = y + fy * hl * sl[k] + ry * hw * sw[k];
+        long dxb = (wx >> 5) - ((long)cbx << FP);
+        long dyb = (wy >> 5) - ((long)cby << FP);
+        if (dxb > (64L << FP) || dxb < -(64L << FP) ||
+            dyb > (64L << FP) || dyb < -(64L << FP))
+            return;
+        sx[k] = (int)((v->ox[z] + blocks_to_px(dxb, v->step[z])) >> FP);
+        sy[k] = (int)((v->oy[z] + blocks_to_px(dyb, v->stepy[z])) >> FP);
+    }
+    for (k = 0; k < 4; k++)
+        ov_line(v, sx[k], sy[k], sx[(k + 1) & 3], sy[(k + 1) & 3], col);
+}
+
+static void ov_boxes(gta_view *v, int z, int cbx, int cby)
+{
+    const gta_traffic *tr = (const gta_traffic *)v->ov_tr;
+    int i;
+
+    if (!tr || !(v->ov_on & 2))
+        return;
+    if (!ov_pal_done)
+        ov_palette(v->tiles);
+    for (i = 0; i < tr->n; i++) {
+        const gta_car *c = &tr->cars[i];
+        const gta_car_info *ci;
+        if (c->done || c->layer != z)
+            continue;
+        ci = &tr->tiles->cars[c->model];
+        ov_box(v, z, cbx, cby, c->x, c->y, c->face,
+               gta_car_world_len(ci) / 2, gta_car_world_wid(ci) / 2,
+               ov_pal[1]);
+    }
+    if (tr->pl_active && tr->pl_layer == z)
+        ov_box(v, z, cbx, cby, tr->pl_x, tr->pl_y, tr->pl_face,
+               tr->pl_hl, tr->pl_hw, ov_pal[2]);
 }
 
 void gta_render_frame(gta_view *v)
@@ -1980,6 +2053,7 @@ void gta_render_frame(gta_view *v)
             if (v->sprites[i].layer == z)
                 gta_render_sprite(v, &v->sprites[i]);
         }
+        ov_boxes(v, z, cbx, cby);
 
         for (ring = R; ring > 0; ring--) {
             int lo = -ring, hi = ring;

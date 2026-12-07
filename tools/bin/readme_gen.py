@@ -72,7 +72,7 @@ your own, exactly as with OpenXcom or OpenTTD.
 You can delete this note.
 """
 
-TEXT = """AmiGTA v0.7.2
+TEXT = """AmiGTA v0.7.7
 A native Amiga port of Grand Theft Auto (1997) - AmigaOS 3.x and AROS on
 68k, and MorphOS (PowerPC)
 
@@ -80,11 +80,11 @@ A native Amiga port of Grand Theft Auto (1997) - AmigaOS 3.x and AROS on
 WHICH ARCHIVE
 ===========================================================================
 
-  AmiGTA-v0.7.2-68k      AmigaOS 3.1 and later, and AROS 68k. AmiGTA is a
+  AmiGTA-v0.7.7-68k      AmigaOS 3.1 and later, and AROS 68k. AmiGTA is a
                          68020 program; the same file also runs under
                          MorphOS's 68k emulation.
 
-  There is no native MorphOS PowerPC archive for v0.7.2 - it will follow.
+  There is no native MorphOS PowerPC archive for v0.7.7 - it will follow.
   On MorphOS use the 68k archive (tested there), or keep the v0.7.1
   PowerPC build.
 
@@ -375,6 +375,32 @@ can edit by hand. backend.txt still works and still wins if you have one;
 gtaprefs keeps it in step with what it saves, so the two cannot disagree.
 
 ===========================================================================
+NEW IN v0.7.7
+===========================================================================
+
+  Closer to the original, from GTA8.EXE measured frame by frame under
+  DOSBox-X by the author of Payphone City (thank you, Alex):
+
+  WEAPONS FIRE AT THE ORIGINAL'S RATE. They were more than twice too fast:
+  the machine gun now fires about 23 rounds a second, the pistol one
+  every 0.43 s, the rocket launcher one every 0.86 s, and bullets fly at
+  the original's speed.
+
+  A WRECK PAYS ONLY IF YOU CAUSED IT, and only within about seven blocks
+  of you. A chain of wrecks doubles: 100, 200, 400 ... A police car, an
+  ambulance or a fire engine pays 300. A rocket no longer pays extra on
+  top of the wreck.
+
+  KILL STREAKS double as in the original, and the streak lasts a little
+  longer.
+
+  TRAFFIC LIGHTS run the original's cycle, the same at every junction.
+
+  A rocket into a wall leaves one fire that burns for about 22 seconds.
+
+  If the driver's door is blocked you get out forward, over the bonnet.
+
+===========================================================================
 NEW IN v0.7.2
 ===========================================================================
 
@@ -639,7 +665,7 @@ than the WAVs they came from, but they are still roughly 1.3 MB a
 minute. You do not have to convert all of them.
 
 ===========================================================================
-WHAT IS NOT IN v0.7.2
+WHAT IS NOT IN v0.7.7
 ===========================================================================
 
   * Not every job has been played through - the first of each level

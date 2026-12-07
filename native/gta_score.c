@@ -143,6 +143,8 @@ static long type_value(int type)
     case GTA_SCORE_TYPE_CIVILIAN: return 100;
     case GTA_SCORE_TYPE_CAR:      return 100;
     case GTA_SCORE_TYPE_RAM:      return 10;
+    case 0x14:                    return 100;   /* a car blown up */
+    case 0x28: case 0x29: case 0x2a: return 300; /* police, ambulance, engine */
     default:                      return 100;
     }
 }
@@ -188,17 +190,20 @@ long gta_score_event(gta_score *s, int type, int reason)
     }
     s->streak_timer = GTA_SCORE_STREAK_TICKS;
 
-    /* Type 1 multiplies by the COUNT; every other type doubles per repeat.
-     * A base of 1 is the count on its own either way. */
+    /* Type 1 multiplies by the COUNT; every other type doubles per repeat,
+     * FROM A BASE OF 1 TOO. The original doubles first and only then asks
+     * whether the result is above 1 (the original's routine l.47-57), so the bare
+     * count survives only for the first kill of a base-1 streak; this port
+     * read it as "base 1 is the count" and paid 100, 200, 300 where
+     * GTA8.EXE pays 100, 200, 400 (measured in DOSBox-X by Payphone City's
+     * author too). */
     if (type == GTA_SCORE_TYPE_CIVILIAN) {
         factor = (long)s->streak_count * base;
-    } else if (base > 1) {
+    } else {
         int k;
         factor = base;
         for (k = 1; k < s->streak_count && k < 20; k++)
             factor *= 2;
-    } else {
-        factor = s->streak_count;
     }
 
     return gta_score_add(s, factor * type_value(type));
