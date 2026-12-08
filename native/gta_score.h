@@ -27,6 +27,17 @@
 #define GTA_SCORE_TYPE_CIVILIAN  1      /* a pedestrian, value 100 */
 #define GTA_SCORE_TYPE_CAR      0x1c    /* a car taken, value 100 */
 #define GTA_SCORE_TYPE_RAM      0x18    /* a car rammed */
+/* A kill by the victim's AI type (the original's routine, gta_peds_score_type):
+ * 2 police and the like (1000), 5 AI 20 (500), 7 a Hare Krishna, 8 AI 23,
+ * 9 the gunmen (100 each), 0xc AI 34 (5000), 0xa AI 37 (10000), 0xd AI 48
+ * (500), 0xe AI 54 (100). TEAM is AI 41/43-47/49: no award, a 10,000
+ * penalty that stops at 0 (the original's routine). */
+#define GTA_SCORE_TYPE_KRISHNA   7
+#define GTA_SCORE_TYPE_TEAM     (-1)
+/* GOURANGA!: the 7th Hare Krishna in one streak adds 0x300c x the
+ * multiplier (the original's routine l.151-159) and puts up FXT 8787. */
+#define GTA_SCORE_GOURANGA      12300L
+#define GTA_SCORE_GOURANGA_TEXT 8787
 
 /* ...and the reasons, which pick the base: a run-over is worth less than a
  * shooting, and both are worth less than an explosion. */
@@ -71,6 +82,7 @@ typedef struct {
     int  streak_count;
     int  streak_timer;      /* ticks left in which the same type still counts */
     long last_award;        /* what the last event was worth - for the log */
+    int  gouranga;          /* set by the 7th Krishna; the game clears it */
     /* Every event of types 1..9 - the ones the original's routine counts as a kill
      * (its `bVar1`), after which it cheers when a frenzy is on. Only ever
      * counts up; the game compares it with the value it last saw. */

@@ -19,6 +19,7 @@ void gta_score_init(gta_score *s)
     s->streak_timer = 0;
     s->last_award = 0;
     s->kills = 0;
+    s->gouranga = 0;
     s->heat = 0;
     s->level = 0;
     s->no_police = 0;
@@ -141,6 +142,10 @@ static long type_value(int type)
 {
     switch (type) {
     case GTA_SCORE_TYPE_CIVILIAN: return 100;
+    case 2:                       return 1000;  /* police */
+    case 5: case 0xd:             return 500;
+    case 0xa:                     return 10000;
+    case 0xc:                     return 5000;
     case GTA_SCORE_TYPE_CAR:      return 100;
     case GTA_SCORE_TYPE_RAM:      return 10;
     case 0x14:                    return 100;   /* a car blown up */
@@ -176,7 +181,18 @@ long gta_score_event(gta_score *s, int type, int reason)
     int base = reason_base(reason);
     long factor;
 
-    if (type >= 1 && type <= 9)
+    if (type == GTA_SCORE_TYPE_TEAM) {
+        /* the original's routine: taken off, never below 0, no streak, no popup */
+        s->score -= 10000L;
+        if (s->score < 0)
+            s->score = 0;
+        s->last_award = 0;
+        return 0;
+    }
+    if (type == 0)
+        return 0;
+    if ((type >= 1 && type <= 9) || type == 0xa || type == 0xc
+        || type == 0xd || type == 0xe)
         s->kills++;
 
     /* THE STREAK: the same type again inside the window counts up, anything
@@ -206,5 +222,18 @@ long gta_score_event(gta_score *s, int type, int reason)
             factor *= 2;
     }
 
-    return gta_score_add(s, factor * type_value(type));
+    {
+        long award = gta_score_add(s, factor * type_value(type));
+        /* GOURANGA!: the seventh of a type-7 streak, whatever killed them */
+        if (type == GTA_SCORE_TYPE_KRISHNA && s->streak_count == 7) {
+            award += gta_score_add(s, GTA_SCORE_GOURANGA);
+            s->gouranga = 1;
+        }
+        s->last_award = award;
+        if (type < 0x10)
+            printf("gta: kill scored - type %d reason %d, streak %d, %ld"
+                   " (score %ld)\n", type, reason, s->streak_count, award,
+                   s->score);
+        return award;
+    }
 }

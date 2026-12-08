@@ -188,12 +188,17 @@ void gta_weapons_explode(gta_weapons *w, long x, long y, int layer,
         if (dx <= GTA_EXPL_KILL_PX && dy <= GTA_EXPL_KILL_PX) {
             gta_peds_kill(peds, i);
             if (sc && by_player) {
-                gta_score_event(sc, GTA_SCORE_TYPE_CIVILIAN,
+                gta_score_event(sc, gta_peds_score_type(peds, i),
                                 GTA_SCORE_REASON_BLOWN);
                 gta_score_crime(sc, GTA_CRIME_MURDER);
             }
         } else {
+            int was_alight = peds->p[i].burn > 0;
             gta_peds_burn(peds, i, x, y);
+            /* SET ALIGHT, NOT KILLED: GTA8.EXE pays him as burnt when he
+             * dies (Payphone City's measurement), not now */
+            if (sc && by_player && !was_alight)
+                peds->p[i].owed = 1;
         }
     }
 
@@ -604,7 +609,7 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
                     break;
                 gta_peds_burn(peds, pi, ox, oy);
                 if (sc && b->owner < 0) {
-                    gta_score_event(sc, GTA_SCORE_TYPE_CIVILIAN,
+                    gta_score_event(sc, gta_peds_score_type(peds, pi),
                                     GTA_SCORE_REASON_BURNED);
                     /* A man alight is a dead man in GTA_BURN_TICKS; the
                      * original reports the murder when he dies, and the
@@ -650,7 +655,7 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
                     gta_peds_shoot(peds, pi, b->heading);
                     splat(w, peds->p[pi].x, peds->p[pi].y, b->layer);
                     if (sc && b->owner < 0) {
-                        gta_score_event(sc, GTA_SCORE_TYPE_CIVILIAN,
+                        gta_score_event(sc, gta_peds_score_type(peds, pi),
                                         GTA_SCORE_REASON_SHOT);
                         gta_score_crime(sc, GTA_CRIME_MURDER);
                     }

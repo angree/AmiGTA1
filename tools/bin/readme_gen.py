@@ -72,7 +72,7 @@ your own, exactly as with OpenXcom or OpenTTD.
 You can delete this note.
 """
 
-TEXT = """AmiGTA v0.7.7
+TEXT = """AmiGTA v0.7.8
 A native Amiga port of Grand Theft Auto (1997) - AmigaOS 3.x and AROS on
 68k, and MorphOS (PowerPC)
 
@@ -80,11 +80,11 @@ A native Amiga port of Grand Theft Auto (1997) - AmigaOS 3.x and AROS on
 WHICH ARCHIVE
 ===========================================================================
 
-  AmiGTA-v0.7.7-68k      AmigaOS 3.1 and later, and AROS 68k. AmiGTA is a
+  AmiGTA-v0.7.8-68k      AmigaOS 3.1 and later, and AROS 68k. AmiGTA is a
                          68020 program; the same file also runs under
                          MorphOS's 68k emulation.
 
-  There is no native MorphOS PowerPC archive for v0.7.7 - it will follow.
+  There is no native MorphOS PowerPC archive for v0.7.8 - it will follow.
   On MorphOS use the 68k archive (tested there), or keep the v0.7.1
   PowerPC build.
 
@@ -373,6 +373,21 @@ pointer at all:
 Settings are written to gta.prefs beside the game, which is plain text you
 can edit by hand. backend.txt still works and still wins if you have one;
 gtaprefs keeps it in step with what it saves, so the two cannot disagree.
+
+===========================================================================
+NEW IN v0.7.8
+===========================================================================
+
+  HARE KRISHNAS. Every so often a passer-by leads a line of six more in
+  orange robes, single file along the pavement. Stand next to the leader
+  and he follows you. Kill the leader and the rest scatter. Kill all seven
+  in one streak: GOURANGA! and 12,300 points on top.
+
+  WHO YOU KILL DECIDES WHAT YOU GET, as in the original: a policeman is
+  worth ten times a passer-by, gangsters and Krishnas double along a
+  streak, and some people cost you 10,000 instead.
+
+  Someone your explosion only sets alight pays as burnt when he dies.
 
 ===========================================================================
 NEW IN v0.7.7
@@ -665,7 +680,7 @@ than the WAVs they came from, but they are still roughly 1.3 MB a
 minute. You do not have to convert all of them.
 
 ===========================================================================
-WHAT IS NOT IN v0.7.7
+WHAT IS NOT IN v0.7.8
 ===========================================================================
 
   * Not every job has been played through - the first of each level

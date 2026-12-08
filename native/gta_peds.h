@@ -54,7 +54,13 @@
 #include "gta_tiles.h"
 #include "gta_render.h"
 
-#define GTA_MAX_PEDS 12
+/* THE POOL: twelve for the crowd (the spawner stops there, see
+ * GTA_PED_CROWD) and six more that only a Hare Krishna line's followers
+ * and the odd script person or policeman take, so a line costs the
+ * crowd nobody and the per-tick work stays the twelve's unless a line is
+ * actually on the street. */
+#define GTA_MAX_PEDS 18
+#define GTA_PED_CROWD 12
 
 /* How long somebody pulled out of a car stays down before getting up and
  * walking off - kept for gta_peds_drop(), the generic "thrown out" entry. */
@@ -241,7 +247,27 @@ typedef struct {
      * the axis he is crossing along - x when he walks east or west - so
      * the light he waits for is the one that stops the cars in his way. */
     int  cross_axis_x;
+
+    /* THE ORIGINAL'S AI TYPE (ped+0x62) - what a kill of him is scored as
+     * (gta_peds_score_type). 25 a passer-by, 31 a policeman, 21/22/42 a
+     * Hare Krishna, the rest as CHANGE_PED_TYPE numbers them. */
+    unsigned char ai;
+    /* THE LINE: 1 the leader, 2 a follower walking behind `follow` (a slot
+     * index); kr_pl: the leader has taken up after the player. */
+    unsigned char krishna, kr_pl;
+    signed char follow;
+    /* set alight by the player's blast: paid as burnt when he dies */
+    unsigned char owed;
 } gta_ped;
+
+/* THE HARE KRISHNA LINE (M6B_PROBES, measured in GTA8.EXE): the 100th
+ * passer-by made while no line exists leads it, in remap 143, with six
+ * followers made on his spot, each behind the one made before him, about
+ * 0.3 of a block apart. */
+#define GTA_KRISHNA_AT      100
+#define GTA_KRISHNA_REMAP   143
+#define GTA_KRISHNA_FOLLOW  6
+#define GTA_KRISHNA_GAP_PX  10
 
 /* A hundred of the original's ticks, one health point each. */
 #define GTA_BURN_TICKS      100
@@ -293,6 +319,13 @@ typedef struct {
     /* The original's global 0..12 punch counter: 10 of 13 punches land. */
     int punch_wheel;
     long stat_spawned, stat_runover, stat_killed, stat_shot, stat_punched;
+    /* The passers-by made since the level began or the last line's leader
+     * died, and that leader's slot (-1 = no line). */
+    int made, kr_leader;
+    /* gta_peds_ram's victims, in order, for the score. */
+    int ram_hit[GTA_MAX_PEDS], ram_n;
+    /* ...and the owed burns that died this tick (gta_ped.owed) */
+    int owed_hit[GTA_MAX_PEDS], owed_n;
 
     /* THE PLAYER, for the cops on foot: where he is, and whether he is in
      * a car (then the cop walks to the car and pulls him out). */
@@ -365,6 +398,13 @@ int gta_peds_take_mission(gta_peds *ps, unsigned long serial);
  * the six gang roles, armed with a pistol (the original's routine). Returns 1 if the
  * type is a gunman. */
 int gta_peds_set_gang(gta_peds *ps, unsigned long serial, int type);
+/* CHANGE_PED_TYPE's AI number: the script's type as GTA8.EXE renumbers it
+ * (M6B_PROBES "CHANGE_PED_TYPE numbering and score"). */
+void gta_peds_set_ai(gta_peds *ps, unsigned long serial, int script_type);
+/* What a kill of ped i is scored as: a GTA_SCORE_TYPE, 0 = pays nothing. */
+int gta_peds_score_type(const gta_peds *ps, int i);
+/* Test fixture: a Hare Krishna line made at (x,y) at once. */
+void gta_peds_test_line(gta_peds *ps, long x, long y, int layer);
 
 int gta_peds_mission_ai(gta_peds *ps, unsigned long serial, int mode,
                         long tx, long ty, int on_player);

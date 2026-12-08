@@ -1,0 +1,10 @@
+wait 30
+goto 62 74
+face 0
+wait 10
+weapon 3 5
+wait 5
+krishna 0 -24
+fire 2
+wait 60
+wait 10

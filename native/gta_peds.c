@@ -6,6 +6,7 @@
 #include "gta_peds.h"
 #include "gta_style.h"
 #include "gta_trig.h"
+#include "gta_score.h"     /* the score types a kill is reported as */
 #include "gta_player.h"     /* GTA_SPRITE_ART_SOUTH, the frame numbers, RUN */
 
 /* ONE SPEED UNIT. The original moves a ped `speed` of its units (a 64th of
@@ -78,6 +79,9 @@ void gta_peds_init(gta_peds *ps, const gta_tiles *t, unsigned long seed)
     ps->spawn_edge = 0;
     ps->spawn_dir = 0;
     ps->remap_next = 0;
+    ps->made = 0;
+    ps->kr_leader = -1;
+    ps->ram_n = 0;
     ps->fidget = 0;
     ps->spawned_since_retire = 0;
     ps->punch_wheel = 0;
@@ -156,6 +160,11 @@ static void ped_reset(gta_peds *ps, gta_ped *p, long x, long y, int layer,
     p->execute = 0;
     p->post = 0;
     p->cross_axis_x = 0;
+    p->ai = 25;             /* a passer-by, as PED_ON makes them too */
+    p->krishna = 0;
+    p->kr_pl = 0;
+    p->follow = -1;
+    p->owed = 0;
 }
 
 static int step_free(gta_peds *ps, gta_ped *p, int ang, int dist)
@@ -225,11 +234,221 @@ static int free_slot_forced(gta_peds *ps)
     if (slot >= 0)
         return slot;
     for (i = 0; i < GTA_MAX_PEDS; i++)
-        if (ps->p[i].alive && !ps->p[i].mission &&
+        if (ps->p[i].alive && !ps->p[i].mission && !ps->p[i].krishna &&
             ps->p[i].offscreen > worst_off) {
             worst = i; worst_off = ps->p[i].offscreen;
         }
     return worst;
+}
+
+/* ---- the Hare Krishna line ------------------------------------------- */
+
+/* THE LINE IS MADE: passer-by `L` leads it and six more are made on his
+ * spot, each following the one made before him (M6B_PROBES; GTA8.EXE's
+ * leader is AI type 21 in mode 2, his followers 22 in mode 4). They take
+ * a free slot - the six above the crowd's twelve are there for them - or a
+ * body, as the crowd's spawner does; never a living man, so a pool full of
+ * script people makes a short line. */
+static void make_line(gta_peds *ps, int L)
+{
+    gta_ped *ld = &ps->p[L];
+    int k, prev = L, n = 0;
+
+    ld->ai = 21;
+    ld->krishna = 1;
+    ld->kr_pl = 0;
+    ld->remap = GTA_KRISHNA_REMAP;
+    ps->kr_leader = L;
+    for (k = 0; k < GTA_KRISHNA_FOLLOW; k++) {
+        /* a free slot or a body, as the crowd's spawner takes them */
+        int s_ = free_slot(ps);
+        if (s_ < 0 || s_ == L)
+            break;
+        ped_reset(ps, &ps->p[s_], ld->x, ld->y, ld->layer, ld->angle,
+                  GTA_KRISHNA_REMAP);
+        ps->p[s_].ai = 22;
+        ps->p[s_].krishna = 2;
+        ps->p[s_].follow = (signed char)prev;
+        ps->p[s_].speed = 0;
+        ps->stat_spawned++;
+        prev = s_;
+        n++;
+    }
+    printf("gta: a Hare Krishna line - leader %d and %d followers at (%ld,%ld),"
+           " passer-by %d\n", L, n, ld->x >> 16, ld->y >> 16, ps->made);
+    fflush(stdout);
+}
+
+/* THE LINE'S BOOKKEEPING, once a tick before anybody moves.
+ *
+ * A follower whose man in front has died follows the one in front of HIM.
+ * The leader's death breaks the line: the followers become AI type 42 and
+ * flee, and the count starts again (GTA8.EXE, M6B_PROBES K4). A leader who
+ * is let go - the pool's far backstop, which the original does not have -
+ * takes his line with him and the count starts again too.
+ *
+ * And the leader takes up after the player: when the player stands on foot
+ * within half a block of him he follows him (K9), until the player gets
+ * into a car (ours: the original's rule for letting go was not read). */
+static void line_tick(gta_peds *ps)
+{
+    int L = ps->kr_leader, i;
+    gta_ped *ld;
+
+    if (L < 0)
+        return;
+    ld = &ps->p[L];
+    if (!ld->alive || ld->corpse || ld->krishna != 1) {
+        int died = ld->alive && ld->corpse && ld->krishna == 1;
+        for (i = 0; i < GTA_MAX_PEDS; i++) {
+            gta_ped *p = &ps->p[i];
+            if (p->krishna != 2)
+                continue;
+            p->krishna = 0;
+            p->follow = -1;
+            if (!p->alive || p->corpse)
+                continue;
+            if (!died) {
+                p->alive = 0;           /* gone with him */
+                continue;
+            }
+            p->ai = 42;
+            p->mode = GTA_PED_MODE_FLEE;
+            p->gx = ld->x; p->gy = ld->y;
+            p->flee_aim = 0;
+            p->panic = GTA_PANIC_TICKS;
+            p->speed = 4;
+            p->angle = angle_to(ld->x, ld->y, p->x, p->y);
+        }
+        if (ld->krishna == 1)
+            ld->krishna = 0;
+        ld->kr_pl = 0;
+        printf("gta: the Hare Krishna line is gone - its leader %s\n",
+               died ? "died, the rest scatter" : "was let go");
+        fflush(stdout);
+        ps->kr_leader = -1;
+        ps->made = 0;
+        return;
+    }
+
+    /* the player on foot within half a block: the leader follows him */
+    if (ps->pl_in_car || ps->pl_layer != ld->layer) {
+        ld->kr_pl = 0;
+    } else if (!ld->kr_pl && !ld->down && !ld->burn && !ld->shot) {
+        long dx = (ps->pl_x - ld->x) >> 16, dy = (ps->pl_y - ld->y) >> 16;
+        if (dx >= -16 && dx <= 16 && dy >= -16 && dy <= 16) {
+            ld->kr_pl = 1;
+            printf("gta: the Hare Krishna leader follows the player\n");
+            fflush(stdout);
+        }
+    }
+
+    for (i = 0; i < GTA_MAX_PEDS; i++) {
+        gta_ped *p = &ps->p[i];
+        int f, guard = 0;
+        if (p->krishna != 2 || !p->alive || p->corpse)
+            continue;
+        f = p->follow;
+        while (f >= 0 && guard++ < GTA_MAX_PEDS
+               && ps->p[f].krishna == 2
+               && (!ps->p[f].alive || ps->p[f].corpse))
+            f = ps->p[f].follow;
+        p->follow = (signed char)f;
+        if (f < 0 || !ps->p[f].alive || ps->p[f].corpse
+            || !ps->p[f].krishna) {
+            /* nobody left in front: on his own, a Krishna still */
+            p->krishna = 0;
+            p->follow = -1;
+            p->ai = 42;
+            p->mode = GTA_PED_MODE_IDLE;
+        }
+    }
+    /* the dead keep their place in nobody's line */
+    for (i = 0; i < GTA_MAX_PEDS; i++)
+        if (ps->p[i].krishna == 2 && ps->p[i].corpse)
+            ps->p[i].krishna = 0;
+}
+
+/* TEST FIXTURE (autodrive `krishna dx dy`): a line made at (x,y) now. */
+void gta_peds_test_line(gta_peds *ps, long x, long y, int layer)
+{
+    int j, L = -1;
+    int far_ = -1;
+    if (ps->kr_leader >= 0)
+        return;
+    /* the leader is one of the crowd, as the 100th passer-by would be: the
+     * crowd's man longest out of sight gives up his place */
+    for (j = 0; j < GTA_MAX_PEDS; j++) {
+        gta_ped *q = &ps->p[j];
+        if (q->alive && !q->mission && !q->cop && !q->krishna
+            && q->pull < 0 && q->offscreen > far_) {
+            far_ = q->offscreen; L = j;
+        }
+    }
+    if (L < 0)
+        L = free_slot(ps);
+    if (L < 0)
+        return;
+    ped_reset(ps, &ps->p[L], x, y, layer, 0, -1);
+    ps->stat_spawned++;
+    make_line(ps, L);
+}
+
+/* WHAT A KILL OF HIM IS SCORED AS - the original's routine's switch on the victim's
+ * AI type (ped+0x62), as the original reads it; the numbers agree
+ * with GTA8.EXE measured in DOSBox-X (M6B_PROBES). */
+int gta_peds_score_type(const gta_peds *ps, int i)
+{
+    switch (ps->p[i].ai) {
+    case 0x14:                                   return 5;
+    case 0x15: case 0x16: case 0x2a:             return GTA_SCORE_TYPE_KRISHNA;
+    case 0x17:                                   return 8;
+    case 0x18: case 0x1a: case 0x1b: case 0x1c:
+    case 0x1d: case 0x1e:                        return 9;
+    case 0x1f: case 0x20: case 0x21: case 0x27: case 0x28:
+    case 0x32: case 0x33: case 0x37:             return 2;
+    case 0x22:                                   return 0xc;
+    case 0x25:                                   return 0xa;
+    case 0x29: case 0x2b: case 0x2c: case 0x2d: case 0x2e: case 0x2f:
+    case 0x31:                                   return GTA_SCORE_TYPE_TEAM;
+    case 0x30:                                   return 0xd;
+    case 0x36:                                   return 0xe;
+    default:                                     return GTA_SCORE_TYPE_CIVILIAN;
+    }
+}
+
+/* CHANGE_PED_TYPE's number as GTA8.EXE renumbers it (M6B_PROBES, every
+ * stock type measured): a script can never make a Hare Krishna. Types it
+ * leaves alone keep their own number. */
+void gta_peds_set_ai(gta_peds *ps, unsigned long serial, int t)
+{
+    int i, ai;
+    switch (t) {
+    case 0: case 4: case 5: case 7: ai = 25; break;
+    case 1: case 21:  ai = 24; break;
+    case 2:           ai = 53; break;
+    case 6:           ai = 36; break;
+    case 8: case 24:  ai = 28; break;
+    case 10:          ai = 35; break;
+    case 11:          ai = 49; break;
+    case 12:          ai = 48; break;
+    case 13:          ai = 57; break;
+    case 22:          ai = 26; break;
+    case 23:          ai = 27; break;
+    case 25:          ai = 29; break;
+    case 26:          ai = 30; break;
+    case 42:          ai = 44; break;
+    case 44:          ai = 43; break;
+    case 46:          ai = 47; break;
+    default:          ai = t; break;
+    }
+    if (!serial)
+        return;
+    for (i = 0; i < GTA_MAX_PEDS; i++)
+        if (ps->p[i].serial == serial) {
+            ps->p[i].ai = (unsigned char)ai;
+            return;
+        }
 }
 
 /* THE SPAWNER, the original's. One attempt: a point on one
@@ -294,6 +513,10 @@ static int spawn_one(gta_peds *ps, int cbx, int cby)
     ped_reset(ps, &ps->p[i], x, y, 2, heading, -1);
     ps->stat_spawned++;
     ps->spawned_since_retire = 1;
+    /* EVERY PASSER-BY MADE IS COUNTED, line or no line; the hundredth
+     * leads one if none is about (M6B_PROBES) */
+    if (++ps->made == GTA_KRISHNA_AT && ps->kr_leader < 0)
+        make_line(ps, i);
     return 1;
 }
 
@@ -718,6 +941,7 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
     (void)m;
     if (!ps->nav)
         return;
+    line_tick(ps);
 
     for (i = 0; i < GTA_MAX_PEDS; i++) {
         gta_ped *p = &ps->p[i];
@@ -725,7 +949,8 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
 
         if (!p->alive)
             continue;
-        alive++;
+        if (p->krishna != 2)
+            alive++;            /* the crowd; a line's followers are extra */
 
         /* THE VIEW RECT and the two clocks that let people go: 30 frames
          * out of it for the living, 1000 for a body. The original's
@@ -748,7 +973,10 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
             if (!p->mission &&
                 ((p->corpse && p->offscreen > GTA_CORPSE_TICKS)
                 || (!p->corpse && p->pull < 0
-                    && p->offscreen > GTA_PED_RETIRE_TICKS)
+                    && p->offscreen > GTA_PED_RETIRE_TICKS
+                    /* THE LINE STAYS, as GTA8.EXE's did (52 s, off
+                     * screen at times): only the far backstop lets it go */
+                    && !(p->krishna && ps->kr_leader >= 0))
                 || bx < cbx - 24 || bx > cbx + 24
                 || by < cby - 24 || by > cby + 24)) {
                 p->alive = 0;
@@ -804,6 +1032,9 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
             if (--p->burn == 0) {
                 p->corpse = 1;
                 p->bled = 1;
+                if (p->owed && ps->owed_n < GTA_MAX_PEDS)
+                    ps->owed_hit[ps->owed_n++] = i;
+                p->owed = 0;
                 if (p->cop) ps->stat_cops_killed++;
                 p->speed = 0;
                 p->tx = p->ty = 0;
@@ -993,6 +1224,34 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
                     p->speed = d > 96 ? 3 : 2;
                     p->arrest = 0;
                 }
+                corner_ahead = 0;
+            } else
+            if (p->krishna == 2 || p->kr_pl) {
+                /* IN THE LINE: behind the man in front, GTA_KRISHNA_GAP_PX
+                 * back, on his trail and onto the road too if that is where
+                 * he went; the leader the same behind the player. Walking
+                 * pace unless the gap opens. */
+                const gta_ped *t = p->krishna == 2 ? &ps->p[p->follow] : 0;
+                long tx = t ? t->x : ps->pl_x, ty = t ? t->y : ps->pl_y;
+                long dx = (tx - p->x) >> 16, dy = (ty - p->y) >> 16, d;
+                int want;
+                if (dx < 0) dx = -dx;
+                if (dy < 0) dy = -dy;
+                d = dx > dy ? dx : dy;
+                want = angle_to(p->x, p->y, tx, ty);
+                if (!step_free(ps, p, want, 8)) {
+                    static const int off[4] = { 32, -32, 64, -64 };
+                    int k;
+                    for (k = 0; k < 4; k++)
+                        if (step_free(ps, p, (want + off[k]) & 255, 8)) {
+                            want = (want + off[k]) & 255;
+                            break;
+                        }
+                }
+                if (d > GTA_KRISHNA_GAP_PX)
+                    p->angle = want;
+                p->speed = d > GTA_KRISHNA_GAP_PX + 12 ? 2
+                         : d > GTA_KRISHNA_GAP_PX ? 1 : 0;
                 corner_ahead = 0;
             } else
             if (p->mode == GTA_PED_MODE_HUNT
@@ -1289,7 +1548,8 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
              * still as well, so a knot round somebody who has stopped for a
              * rest comes apart the same way. */
             {
-                int crowded = separation(ps, p);
+                int crowded = (p->krishna == 2 || p->kr_pl)
+                              ? 0 : separation(ps, p);
                 if (crowded && p->speed > 1 && p->mode == GTA_PED_MODE_IDLE)
                     p->speed = 1;
 
@@ -1391,11 +1651,13 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
                     || there == GTA_GROUND_WATER)
                     blocked = 1;
                 else if (there == GTA_GROUND_FIELD && here != GTA_GROUND_FIELD
-                         && !p->cop && p->mode != GTA_PED_MODE_HUNT
+                         && !p->cop && p->krishna != 2 && !p->kr_pl
+                         && p->mode != GTA_PED_MODE_HUNT
                          && p->mode != GTA_PED_MODE_SENDTO)
                     blocked = 1;
                 else if (there == GTA_GROUND_ROAD && here != GTA_GROUND_ROAD
                          && p->mode != GTA_PED_MODE_FLEE && !p->cop
+                         && p->krishna != 2 && !p->kr_pl
                          && p->mode != GTA_PED_MODE_HUNT
                          && p->mode != GTA_PED_MODE_SENDTO
                          && p->mode != GTA_PED_MODE_CROSS) {
@@ -1409,7 +1671,8 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
                 if (blocked && p->mode == GTA_PED_MODE_FLEE) {
                     /* a wall in the flee: turn 90 and keep running */
                     p->angle = (p->angle + 64) & 255;
-                } else if (blocked && (p->cop || p->mode == GTA_PED_MODE_HUNT
+                } else if (blocked && (p->cop || p->krishna == 2 || p->kr_pl
+                                       || p->mode == GTA_PED_MODE_HUNT
                                        || p->mode == GTA_PED_MODE_SENDTO)) {
                     /* Round the obstacle, and try the other way next. */
                     p->angle = (p->angle + (p->stuck & 1 ? 48 : -48)) & 255;
@@ -1459,7 +1722,7 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
     /* THE SPAWNER: while the pool has room, one attempt a tick and a second
      * when nothing has been let go since the last birth - the original's
      * own spawn rule. */
-    if (alive < GTA_MAX_PEDS) {
+    if (alive < GTA_PED_CROWD) {
         if (!spawn_one(ps, cbx, cby) && !ps->spawned_since_retire)
             spawn_one(ps, cbx, cby);
     }
@@ -1476,6 +1739,7 @@ int gta_peds_ram(gta_peds *ps, long px, long py, int pface, int phl, int phw,
     long rx = gta_cos(pface), ry = gta_sin(pface);
     int fast = speed >= 5L * 32768L || speed <= -5L * 32768L;
 
+    ps->ram_n = 0;
     for (i = 0; i < GTA_MAX_PEDS; i++) {
         gta_ped *p = &ps->p[i];
         long dx, dy, along, side;
@@ -1519,6 +1783,7 @@ int gta_peds_ram(gta_peds *ps, long px, long py, int pface, int phl, int phw,
                     p->tx = p->ty = 0;
                     ps->stat_killed++;
                     ps->stat_runover++;
+                    ps->ram_hit[ps->ram_n++] = i;
                     hits++;
                 } else {
                     p->corpse = 1;      /* run over while lying: dead too */
@@ -1917,6 +2182,7 @@ int gta_peds_spawn_cop(gta_peds *ps, long x, long y, int layer, int angle)
     if (i < 0) { ps->last_index = -1; return 0; }
     ped_reset(ps, &ps->p[i], x, y, layer, angle, 0);
     ps->p[i].cop = 1;
+    ps->p[i].ai = 31;       /* role 0x1f: scored as type 2, 1000 */
     ps->p[i].arrest_wait = GTA_COP_ARREST_WAIT;
     ps->p[i].exit_wait = GTA_COP_EXIT_TICKS;
     ps->p[i].pulling = 0;

@@ -870,7 +870,7 @@ static void script_arrow(void *ctx, int on, long wx, long wy)
  * one place, so there is nowhere for a fourth thing to be forgotten. */
 /* The version goes on the screen's title bar, where a tester can read it
  * without a log. Bump it here and nowhere else. */
-#define GTA_VERSION "v0.7.7"
+#define GTA_VERSION "v0.7.8"
 /* The native MorphOS build says so on its title bar; the 68k build is the
  * same program on AmigaOS, AROS and MorphOS's 68k emulation. */
 #ifdef __MORPHOS__
@@ -3986,6 +3986,7 @@ static void script_ped_type(void *ctx, unsigned long h, int type,
     int gun;
     (void)ctx;
     gta_peds_mission_ai(&peds, h, mode, tx, ty, on_player);
+    gta_peds_set_ai(&peds, h, type);
     gun = mode == GTA_PED_MODE_HUNT && gta_peds_set_gang(&peds, h, type);
     printf("gta: script - ped %lu becomes type %d (%s%s%s)\n", h, type,
            mode == GTA_PED_MODE_HUNT ? "hunting" : "standing",
@@ -7188,6 +7189,11 @@ int main(void)
                     /* the script's END, or 3 for lives out, 7 for a quit */
                     adq[adq_n].op = 36; adq[adq_n].t = 1;
                     adq[adq_n].thr = a; adq_n++;
+                } else if (sscanf(ln, "krishna %d %d", &b, &c) == 2) {
+                    /* TEST FIXTURE: a Hare Krishna line made (dx, dy) px
+                     * from the player at once, not at the 100th passer-by */
+                    adq[adq_n].op = 42; adq[adq_n].t = 1;
+                    adq[adq_n].brk = b; adq[adq_n].st = c; adq_n++;
                 } else if (sscanf(ln, "gunman %d %d %d", &a, &b, &c) == 3) {
                     /* TEST FIXTURE: a script person put down (dx, dy) px
                      * from the player, then CHANGE_PED_TYPE a against him */
@@ -8176,6 +8182,12 @@ int main(void)
                         break;
                     case 38:
                         player_lives = adq[adq_i].thr;
+                        break;
+                    case 42:
+                        gta_peds_test_line(&peds,
+                            player.x + ((long)adq[adq_i].brk << 16),
+                            player.y + ((long)adq[adq_i].st << 16),
+                            player.layer);
                         break;
                     case 40: {
                         unsigned long h_ = gta_peds_spawn_mission(&peds,
@@ -10175,10 +10187,31 @@ int main(void)
                     }
                 }
                 gta_score_tick(&score);
+                if (score.gouranga) {
+                    /* GOURANGA! - FXT 8787 in the big message, as the
+                     * original's the original's routine puts it up */
+                    const char *g_ = gta_text_get(&texts,
+                                                  GTA_SCORE_GOURANGA_TEXT);
+                    score.gouranga = 0;
+                    big_show(g_ ? g_ : "GOURANGA!");
+                    printf("gta: GOURANGA! +%ld, score %ld\n",
+                           GTA_SCORE_GOURANGA * score.multiplier, score.score);
+                    fflush(stdout);
+                }
                 hud_weapon = weapon;
                 hud_ammo = ammo[weapon >= 0 && weapon < 5 ? weapon : 0];
                 amiga_wd_set(AMIGA_WD_PHASE_PEDS);
+                peds.owed_n = 0;
                 gta_peds_tick(&peds, &map, view.cam_x, view.cam_y);
+                {
+                    int o_;
+                    for (o_ = 0; o_ < peds.owed_n; o_++) {
+                        gta_score_event(&score,
+                            gta_peds_score_type(&peds, peds.owed_hit[o_]),
+                            GTA_SCORE_REASON_BURNED);
+                        gta_score_crime(&score, GTA_CRIME_MURDER);
+                    }
+                }
                 /* The bullets fly after the people have moved, in the
                  * original's order: peds, cars, then the block. */
                 amiga_wd_set(AMIGA_WD_PHASE_WEAPONS);
@@ -10617,8 +10650,12 @@ int main(void)
                         long award = 0;
                         gta_audio_play(&sfx, GTA_SND_DEATH, 64, 0);
                         for (k = 0; k < ph; k++) {
+                            /* scored by what he was (the original's routine) */
                             award = gta_score_event(&score,
-                                        GTA_SCORE_TYPE_CIVILIAN,
+                                        k < peds.ram_n
+                                        ? gta_peds_score_type(&peds,
+                                                              peds.ram_hit[k])
+                                        : GTA_SCORE_TYPE_CIVILIAN,
                                         GTA_SCORE_REASON_RUNOVER);
                             /* ONE CRIME, NOT TWO. This used to file the
                              * death as well, 150 of the 151 heat the first
