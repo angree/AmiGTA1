@@ -55,6 +55,19 @@ minute or two on an 020. Afterwards this drawer needs only:
 style001.gry is not read by the game and can be deleted once the tiles are
 made.
 
+SAN ANDREAS AND VICE CITY - the other two cities of the original, the same
+job with their own two files each:
+
+    sanb.cmp  + style002.gry     San Andreas
+    miami.cmp + style003.gry     Vice City
+
+    gtabake GTADATA/style002.gry GTADATA/style002.til
+    gtabake GTADATA/style003.gry GTADATA/style003.til
+
+As in the original, a city opens on the title's LEVEL line once you have
+passed the one before it (or with the unlock cheat). A city whose files are
+not here is simply left out of that line.
+
 SOUND, if you want it - two more things from your own copy:
 
     audio/level001.sdt  \  the effects. Convert them once, on the Amiga:
@@ -72,7 +85,7 @@ your own, exactly as with OpenXcom or OpenTTD.
 You can delete this note.
 """
 
-TEXT = """AmiGTA v0.7.8
+TEXT = """AmiGTA v0.7.9
 A native Amiga port of Grand Theft Auto (1997) - AmigaOS 3.x and AROS on
 68k, and MorphOS (PowerPC)
 
@@ -80,11 +93,11 @@ A native Amiga port of Grand Theft Auto (1997) - AmigaOS 3.x and AROS on
 WHICH ARCHIVE
 ===========================================================================
 
-  AmiGTA-v0.7.8-68k      AmigaOS 3.1 and later, and AROS 68k. AmiGTA is a
+  AmiGTA-v0.7.9-68k      AmigaOS 3.1 and later, and AROS 68k. AmiGTA is a
                          68020 program; the same file also runs under
                          MorphOS's 68k emulation.
 
-  There is no native MorphOS PowerPC archive for v0.7.8 - it will follow.
+  There is no native MorphOS PowerPC archive for v0.7.9 - it will follow.
   On MorphOS use the 68k archive (tested there), or keep the v0.7.1
   PowerPC build.
 
@@ -209,8 +222,10 @@ STEP 3 - convert the art. From a shell, in the drawer you unpacked to:
         gtabake GTADATA/style003.gry GTADATA/style003.til
 
     and, for their sound, -sfx with audio/level002 and audio/level003
-    the way SOUND shows for level001. Without them, play Liberty City
-    only - do not pick a level whose files you have not converted.
+    the way SOUND shows for level001. A city whose files are not there
+    is left out of the title's LEVEL line, so nothing breaks without
+    them. As in the original, each city opens once you have passed the
+    one before it.
 
 STEP 4 - you should now have:
 
@@ -373,6 +388,42 @@ pointer at all:
 Settings are written to gta.prefs beside the game, which is plain text you
 can edit by hand. backend.txt still works and still wins if you have one;
 gtaprefs keeps it in step with what it saves, so the two cannot disagree.
+
+===========================================================================
+NEW IN v0.7.9 - TWO PLAYERS ON ONE AMIGA
+===========================================================================
+
+  MULTIPLAYER on the title screen. Pick:
+    MODE    free roam (no rules), deathmatch, or points (the ordinary
+            score - people, cars, GOURANGA - each player his own)
+    LIMIT   3 to 50 kills, or 5,000 to 100,000 points
+    TIME    2 to 20 minutes, or no clock
+    ARENA   the whole city of the LEVEL line, or one of nine small
+            arenas (about 30 x 30 blocks of a 256 x 256 city), three per
+            city, each with crates of all four weapons, armour and two
+            health packs that come back after 20-60 seconds
+    SCREEN  side by side or one above the other
+  then START. An arena in another city restarts the game as that city.
+  START GAME on the main page is one player again.
+
+  PLAYER 2 keys: W A S D move, F fire, E car, Q next weapon, left Alt
+  jump / handbrake. Or a joystick in port 1: the stick moves, the red
+  button fires. In an ordinary one-player game player 2 can also press
+  F (or the red button) to join next to player 1.
+
+  ONE SCREEN WHILE CLOSE, SPLIT WHEN APART: the window splits when the
+  two no longer fit in one picture and joins again when they meet. The
+  zoom never changes by itself. Each player wears his own colour - yellow
+  and red - the same as his name on the scoreboard and his arrow.
+
+  A death puts you back after two seconds at one of the starts farthest
+  from your opponent, drawn at random among the farthest three, and you
+  blink, untouchable, for two seconds. Pistol 20 damage a hit, machine
+  gun 8, rockets and fire as for everyone. After the match RETURN plays
+  it again; ESC leaves.
+
+  Not yet: three or four players (they need the network game, which
+  is still to come).
 
 ===========================================================================
 NEW IN v0.7.8
@@ -680,7 +731,7 @@ than the WAVs they came from, but they are still roughly 1.3 MB a
 minute. You do not have to convert all of them.
 
 ===========================================================================
-WHAT IS NOT IN v0.7.8
+WHAT IS NOT IN v0.7.9
 ===========================================================================
 
   * Not every job has been played through - the first of each level

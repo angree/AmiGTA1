@@ -128,6 +128,7 @@ typedef struct {
     int  frame;             /* 1..n, the sprite within the object's run */
     int  life;              /* ticks left; 0 = no limit (the rocket) */
     int  owner;             /* ped index of the shooter, -1 = the player */
+    int  weapon;            /* GTA_WEAPON_* it came out of (multiplayer damage) */
     int  grace;             /* ticks before it can hit anything - so a running
                              * shooter does not run into his own shot */
     int  alive;
@@ -184,9 +185,24 @@ typedef struct {
      * the fleet, so an AI shooter's bullet, an explosion and a fire have to
      * be told where he is; what they did to him is counted here and read
      * once a tick by the game (gta_weapons_player_damage). */
-    int  pl_active, pl_in_car, pl_layer, pl_hl, pl_hw;
-    long pl_x, pl_y;
-    int  pl_hit_bullets, pl_hit_car, pl_blast, pl_burn;
+    /* ...and since multiplayer (MULTIPLAYER_PLAN.md M3) there are up to
+     * GTA_WEAPONS_TARGETS of him: target 0 is player 1, the one single
+     * player has. A player's shot carries owner -1 - k (k his target
+     * index) and hits every player but k; an AI shot hits them all. */
+#define GTA_WEAPONS_TARGETS 4
+    int  pl_active[GTA_WEAPONS_TARGETS], pl_in_car[GTA_WEAPONS_TARGETS];
+    int  pl_layer[GTA_WEAPONS_TARGETS], pl_hl[GTA_WEAPONS_TARGETS];
+    int  pl_hw[GTA_WEAPONS_TARGETS];
+    long pl_x[GTA_WEAPONS_TARGETS], pl_y[GTA_WEAPONS_TARGETS];
+    int  pl_hit_bullets[GTA_WEAPONS_TARGETS], pl_hit_car[GTA_WEAPONS_TARGETS];
+    int  pl_blast[GTA_WEAPONS_TARGETS], pl_burn[GTA_WEAPONS_TARGETS];
+    int  pl_last_by[GTA_WEAPONS_TARGETS];  /* who hurt him last: -1 nobody/AI, else target index */
+    int  blast_by;          /* the player whose shot made the blast going off, -1 none */
+    /* MULTIPLAYER: what a player's shot did to another, in health points by
+     * the match's table (gta_weapons_mp_damage), and whose score a player's
+     * shot pays into - player 0's (the `sc` argument) when 0. */
+    int  pl_hit_dmg[GTA_WEAPONS_TARGETS];
+    gta_score *scores[GTA_WEAPONS_TARGETS];
 
     /* THE ORIGINAL'S GAME FRAME. Every constant above that counts frames -
      * the cooldowns, the bullet's speed and 20-frame life, the rocket's
@@ -214,6 +230,13 @@ void gta_weapons_set_player(gta_weapons *w, long x, long y, int layer,
  * car, explosions in the kill radius, ticks of fire. Cleared by the call. */
 void gta_weapons_player_damage(gta_weapons *w, int *bullets, int *car_hits,
                                int *blast, int *burn);
+
+/* The same two for any player k (0 is the one above); active 0 takes him
+ * out of the targets. *by is who hurt him last (target index, -1 none). */
+void gta_weapons_set_target(gta_weapons *w, int k, int active, long x, long y,
+                            int layer, int in_car, int hl, int hw);
+void gta_weapons_target_damage(gta_weapons *w, int k, int *bullets,
+                               int *car_hits, int *blast, int *burn, int *by);
 
 /* One shot of `weapon` from a shooter at (x,y) facing `angle`; `running`
  * picks the original's running muzzle offset and grace, and is also the
@@ -268,5 +291,13 @@ void gta_weapons_wreck_car(gta_weapons *w, const gta_car_info *ci,
                            long cx, long cy, int face, int layer,
                            gta_peds *peds, gta_traffic *tr, gta_score *sc,
                            int by_player);
+
+/* Health points one hit of `weapon` takes off a player in a match
+ * (MULTIPLAYER_PLAN.md 3: pistol 20, machine gun 8; rockets and flames go
+ * through the blast and the fire, as for everyone). */
+int gta_weapons_mp_damage(int weapon);
+
+/* ...and the total of those since the last call, for player k. */
+int gta_weapons_target_hp(gta_weapons *w, int k);
 
 #endif /* GTA_WEAPON_H */

@@ -89,6 +89,12 @@ static unsigned long ts_rand(unsigned long *seed)
 }
 static unsigned long g_seed = 0x5eedUL;
 
+/* The generator's state, for the determinism hash (gta_hash.c). */
+unsigned long gta_trains_rng_state(void)
+{
+    return g_seed;
+}
+
 /* ---- geometry ---------------------------------------------------------- */
 
 static long loop_px(const gta_trains *ts, int loop)

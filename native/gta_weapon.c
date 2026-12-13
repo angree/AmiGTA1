@@ -12,6 +12,12 @@
 void gta_weapons_init(gta_weapons *w, const gta_tiles *t)
 {
     memset(w, 0, sizeof *w);
+    w->blast_by = -1;
+    {
+        int k_;
+        for (k_ = 0; k_ < GTA_WEAPONS_TARGETS; k_++)
+            w->pl_last_by[k_] = -1;
+    }
     /* EVERY SPRITE COMES OUT OF THE GAME'S OWN OBJECT TABLE, resolved once.
      * An object's run of frames starts AT its base sprite: the bullet stays
      * on frame 1 and draws the base, the rocket cycles three, the flame ten.
@@ -84,33 +90,50 @@ static void fire_light(gta_weapons *w, long x, long y, int layer, int ticks)
     w->stat_fires++;
 }
 
+void gta_weapons_set_target(gta_weapons *w, int k, int active, long x, long y,
+                            int layer, int in_car, int hl, int hw)
+{
+    if (k < 0 || k >= GTA_WEAPONS_TARGETS) return;
+    w->pl_active[k] = active;
+    w->pl_x[k] = x; w->pl_y[k] = y; w->pl_layer[k] = layer;
+    w->pl_in_car[k] = in_car; w->pl_hl[k] = hl; w->pl_hw[k] = hw;
+}
+
 void gta_weapons_set_player(gta_weapons *w, long x, long y, int layer,
                             int in_car, int hl, int hw)
 {
-    w->pl_active = 1;
-    w->pl_x = x; w->pl_y = y; w->pl_layer = layer;
-    w->pl_in_car = in_car; w->pl_hl = hl; w->pl_hw = hw;
+    gta_weapons_set_target(w, 0, 1, x, y, layer, in_car, hl, hw);
+}
+
+void gta_weapons_target_damage(gta_weapons *w, int k, int *bullets,
+                               int *car_hits, int *blast, int *burn, int *by)
+{
+    *bullets = w->pl_hit_bullets[k]; *car_hits = w->pl_hit_car[k];
+    *blast = w->pl_blast[k]; *burn = w->pl_burn[k];
+    if (by) *by = w->pl_last_by[k];
+    w->pl_hit_bullets[k] = w->pl_hit_car[k] = w->pl_blast[k] = 0;
+    w->pl_burn[k] = 0;
 }
 
 void gta_weapons_player_damage(gta_weapons *w, int *bullets, int *car_hits,
                                int *blast, int *burn)
 {
-    *bullets = w->pl_hit_bullets; *car_hits = w->pl_hit_car;
-    *blast = w->pl_blast; *burn = w->pl_burn;
-    w->pl_hit_bullets = w->pl_hit_car = w->pl_blast = w->pl_burn = 0;
+    gta_weapons_target_damage(w, 0, bullets, car_hits, blast, burn, 0);
 }
 
-/* Is the player's body within `r` px of (x,y) on `layer`? On foot his body
+/* Is player k's body within `r` px of (x,y) on `layer`? On foot his body
  * is six pixels; in a car the car's box, squared off. */
-static int player_within(const gta_weapons *w, long x, long y, int layer, int r)
+static int player_within(const gta_weapons *w, int k, long x, long y,
+                         int layer, int r)
 {
     long dx, dy;
     int reach;
-    if (!w->pl_active || w->pl_layer != layer) return 0;
-    reach = w->pl_in_car ? (w->pl_hl > w->pl_hw ? w->pl_hl : w->pl_hw) : 6;
+    if (!w->pl_active[k] || w->pl_layer[k] != layer) return 0;
+    reach = w->pl_in_car[k] ? (w->pl_hl[k] > w->pl_hw[k] ? w->pl_hl[k]
+                                                          : w->pl_hw[k]) : 6;
     reach += r;
-    dx = (w->pl_x - x) >> 16; if (dx < 0) dx = -dx;
-    dy = (w->pl_y - y) >> 16; if (dy < 0) dy = -dy;
+    dx = (w->pl_x[k] - x) >> 16; if (dx < 0) dx = -dx;
+    dy = (w->pl_y[k] - y) >> 16; if (dy < 0) dy = -dy;
     return dx <= reach && dy <= reach;
 }
 
@@ -120,16 +143,49 @@ static int player_within(const gta_weapons *w, long x, long y, int layer, int r)
  * WEAPONS.md, halved). The older test used one box widened by half the
  * step; at a pistol's speed that was ~16 px, so a gunman's deliberate 8 px
  * miss (the research notes section 3) always hit. */
-static int player_on_path(const gta_weapons *w, long x0, long y0,
+static int player_on_path(const gta_weapons *w, int pk, long x0, long y0,
                           long x1, long y1, int layer)
 {
     long ddx = x1 - x0, ddy = y1 - y0;
     long ax = ddx < 0 ? -ddx : ddx, ay = ddy < 0 ? -ddy : ddy;
     int n = (int)(((ax > ay ? ax : ay) >> 18) + 1), k;
     for (k = 1; k <= n; k++)
-        if (player_within(w, x0 + ddx / n * k, y0 + ddy / n * k, layer, 1))
+        if (player_within(w, pk, x0 + ddx / n * k, y0 + ddy / n * k, layer, 1))
             return 1;
     return 0;
+}
+
+/* Which player does this step of a shot hit, or -1? An AI shot (owner >= 0)
+ * can hit any player; a player's (owner -1 - k) any player but k. */
+static int shot_on_player(const gta_weapons *w, const gta_bullet *b,
+                          long ox, long oy)
+{
+    int k, from = b->owner < 0 ? -1 - b->owner : -1;
+    for (k = 0; k < GTA_WEAPONS_TARGETS; k++) {
+        if (k == from || !w->pl_active[k])
+            continue;
+        if (w->pl_in_car[k]
+            ? player_within(w, k, b->x, b->y, b->layer, b->speed / 2 + 2)
+            : player_on_path(w, k, ox, oy, b->x, b->y, b->layer))
+            return k;
+    }
+    return -1;
+}
+
+int gta_weapons_mp_damage(int weapon)
+{
+    switch (weapon) {
+    case GTA_WEAPON_PISTOL: return 20;
+    case GTA_WEAPON_MG:     return 8;
+    default:                return 10;
+    }
+}
+
+int gta_weapons_target_hp(gta_weapons *w, int k)
+{
+    int d = w->pl_hit_dmg[k];
+    w->pl_hit_dmg[k] = 0;
+    return d;
 }
 
 void gta_weapons_set_pickups(gta_weapons *w, gta_pickups *pk)
@@ -205,11 +261,16 @@ void gta_weapons_explode(gta_weapons *w, long x, long y, int layer,
     /* THE CRATES within the square. */
     if (w->pk)
         gta_pickups_open_at(w->pk, x, y, layer, GTA_EXPL_KILL_PX);
-    /* THE PLAYER: killed in the inner ring, set alight in the outer. */
-    if (player_within(w, x, y, layer, GTA_EXPL_KILL_PX))
-        w->pl_blast++;
-    else if (player_within(w, x, y, layer, GTA_EXPL_BURN_PX))
-        w->pl_burn += 20;
+    /* THE PLAYERS: killed in the inner ring, set alight in the outer. */
+    for (i = 0; i < GTA_WEAPONS_TARGETS; i++) {
+        if (player_within(w, i, x, y, layer, GTA_EXPL_KILL_PX))
+            w->pl_blast[i]++;
+        else if (player_within(w, i, x, y, layer, GTA_EXPL_BURN_PX))
+            w->pl_burn[i] += 20;
+        else
+            continue;
+        w->pl_last_by[i] = w->blast_by;
+    }
 
     /* THE CARS: anything this close is written off. */
     for (i = 0; i < tr->n; i++) {
@@ -337,8 +398,8 @@ static void wreck_sweep(gta_weapons *w, gta_peds *peds, gta_traffic *tr,
          * wreck eight or more blocks from him (measured in DOSBox-X by
          * Payphone City's author: 7 pays, 8 does not, across and up the
          * screen alike). The port paid 100 for every car that blew up. */
-        if (sc && c->culprit && w->pl_active) {
-            long ddx = (c->x - w->pl_x) >> 16, ddy = (c->y - w->pl_y) >> 16;
+        if (sc && c->culprit && w->pl_active[0]) {
+            long ddx = (c->x - w->pl_x[0]) >> 16, ddy = (c->y - w->pl_y[0]) >> 16;
             if (ddx < 0) ddx = -ddx;
             if (ddy < 0) ddy = -ddy;
             if (ddx < GTA_WRECK_PAY_PX && ddy < GTA_WRECK_PAY_PX) {
@@ -387,6 +448,7 @@ int gta_weapons_fire(gta_weapons *w, int weapon, long x, long y, int layer,
     b->layer = layer;
     b->heading = angle & 255;
     b->owner = owner;
+    b->weapon = weapon;
     b->frame = 1;
     b->grace = 0;
     b->alive = 1;
@@ -469,10 +531,12 @@ static int car_at(const gta_traffic *tr, const gta_tiles *t, long x, long y,
 }
 
 void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
-                      gta_traffic *tr, const gta_tiles *t, gta_score *sc)
+                      gta_traffic *tr, const gta_tiles *t, gta_score *sc0)
 {
     int i;
+    gta_score *sc = sc0;
 
+    w->blast_by = -1;
     /* Splats and projectiles live in game frames (gta_weapons_frame);
      * the fires, explosions and wrecks below were converted to 50 Hz ticks
      * already and keep running on every tick. */
@@ -504,8 +568,9 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
             if (dx <= GTA_FIRE_REACH_PX && dy <= GTA_FIRE_REACH_PX)
                 gta_peds_burn(peds, k, f->x, f->y);
         }
-        if (player_within(w, f->x, f->y, f->layer, GTA_FIRE_REACH_PX))
-            w->pl_burn++;
+        for (k = 0; k < GTA_WEAPONS_TARGETS; k++)
+            if (player_within(w, k, f->x, f->y, f->layer, GTA_FIRE_REACH_PX))
+                w->pl_burn[k]++;
         if ((f->ticks % GTA_FIRE_CAR_EVERY) == 0) {
             int ci = car_at(tr, t, f->x, f->y, f->layer);
             if (ci >= 0 && !tr->cars[ci].wrecked && !tr->cars[ci].invuln)
@@ -527,10 +592,14 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
     for (i = 0; i < GTA_MAX_BULLETS; i++) {
         gta_bullet *b = &w->b[i];
         long ox, oy;
-        int bx, by, g, pi, ci;
+        int bx, by, g, pi, ci, hit_pl;
 
         if (!b->alive)
             continue;
+        w->blast_by = b->owner < 0 ? -1 - b->owner : -1;
+        /* a player's shot pays into HIS score (and his wanted level) */
+        sc = (b->owner < 0 && b->owner >= -GTA_WEAPONS_TARGETS
+              && w->scores[-1 - b->owner]) ? w->scores[-1 - b->owner] : sc0;
         ox = b->x; oy = b->y;
         b->x += (long)gta_sin(b->heading) * GTA_SPEED_Q14(b->speed);
         b->y -= (long)gta_cos(b->heading) * GTA_SPEED_Q14(b->speed);
@@ -574,16 +643,23 @@ void gta_weapons_tick(gta_weapons *w, const gta_nav *nav, gta_peds *peds,
             b->grace = 0;
         if (b->grace > 0) {
             b->grace--;
-        } else if (b->owner >= 0 && b->kind != GTA_PROJ_FLAME &&
-                   (w->pl_in_car
-                    ? player_within(w, b->x, b->y, b->layer, b->speed / 2 + 2)
-                    : player_on_path(w, ox, oy, b->x, b->y, b->layer))) {
-            /* AN AI SHOT ON THE PLAYER - a policeman's. On foot it is a hit
-             * on him; in a car it is a hit on the car (+5, the original's).
-             * A rocket bursts. */
-            if (w->pl_in_car) w->pl_hit_car++; else w->pl_hit_bullets++;
+        } else if (b->kind != GTA_PROJ_FLAME &&
+                   (hit_pl = shot_on_player(w, b, ox, oy)) >= 0) {
+            /* AN AI SHOT ON THE PLAYER - a policeman's - or, with more
+             * than one, a player's on another. On foot it is a hit on him;
+             * in a car it is a hit on the car (+5, the original's). A
+             * rocket bursts. */
+            if (w->pl_in_car[hit_pl]) w->pl_hit_car[hit_pl]++;
+            else {
+                w->pl_hit_bullets[hit_pl]++;
+                w->pl_hit_dmg[hit_pl] += b->owner < 0
+                    ? gta_weapons_mp_damage(b->weapon) : 10;
+            }
+            w->pl_last_by[hit_pl] = b->owner < 0 ? -1 - b->owner : -1;
+            w->blast_by = b->owner < 0 ? -1 - b->owner : -1;
             if (b->kind == GTA_PROJ_ROCKET)
-                gta_weapons_explode(w, b->x, b->y, b->layer, peds, tr, sc, 0);
+                gta_weapons_explode(w, b->x, b->y, b->layer, peds, tr, sc,
+                                    b->owner < 0);
             else
                 splat(w, b->x, b->y, b->layer);
             b->alive = 0;

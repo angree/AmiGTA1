@@ -5302,6 +5302,12 @@ static void drive_one(gta_traffic *tr, const gta_map *m, int idx)
     if (c->crossing) {
         int held = (bx == c->book_ax && by == c->book_ay);
 
+        /* DETERMINISM (MULTIPLAYER_PLAN 5b, stream D): dxs/dys are first
+         * assigned further down (the heading's quadrant, after c->angle is
+         * refreshed), so the "road ahead" test below read whatever the
+         * stack held - a value that differs run to run and machine to
+         * machine. The heading as of last tick is what it means. */
+        heading_step(c->angle, &dxs, &dys);
         if (!held && is_junction(m, bx, by, c->layer)) {
             int gi;
             for (gi = 0; gi < tr->claim_top; gi++)
@@ -7747,8 +7753,19 @@ static __inline__ int on_road_at(const gta_map *m, const gta_car *c,
 static int in_view(const gta_traffic *tr, int bx, int by)
 {
     int r = gta_traffic_despawn_blocks(tr->view_blocks);
-    return bx - tr->cam_bx < r && tr->cam_bx - bx < r &&
-           by - tr->cam_by < r && tr->cam_by - by < r;
+    if (bx - tr->cam_bx < r && tr->cam_bx - bx < r &&
+        by - tr->cam_by < r && tr->cam_by - by < r)
+        return 1;
+    return tr->cam2_on &&
+           bx - tr->cam2_bx < r && tr->cam2_bx - bx < r &&
+           by - tr->cam2_by < r && tr->cam2_by - by < r;
+}
+
+void gta_traffic_set_cam2(gta_traffic *tr, int on, long x, long y)
+{
+    tr->cam2_on = on;
+    tr->cam2_bx = (int)(x >> (FP + 5));
+    tr->cam2_by = (int)(y >> (FP + 5));
 }
 
 /* ---- A + B: the head-on lock and the original's off-screen escapes ---- */
@@ -8502,7 +8519,18 @@ void gta_traffic_tick(gta_traffic *tr, const gta_map *m, long cam_x, long cam_y)
             int ry = (tr->view_blocks * 5) / 8 + GTA_HALFRATE_MARGIN;
             int dx = (int)(px >> (FP + 5)) - tr->cam_bx;
             int dy = (int)(py >> (FP + 5)) - tr->cam_by;
-            int far2 = dx > 2 * rx || dx < -2 * rx || dy > 2 * ry || dy < -2 * ry;
+            int far2;
+            if (tr->cam2_on) {
+                /* the nearer of the two views decides the rate */
+                int dx2 = (int)(px >> (FP + 5)) - tr->cam2_bx;
+                int dy2 = (int)(py >> (FP + 5)) - tr->cam2_by;
+                int m1 = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy)
+                       ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+                int m2 = (dx2 < 0 ? -dx2 : dx2) > (dy2 < 0 ? -dy2 : dy2)
+                       ? (dx2 < 0 ? -dx2 : dx2) : (dy2 < 0 ? -dy2 : dy2);
+                if (m2 < m1) { dx = dx2; dy = dy2; }
+            }
+            far2 = dx > 2 * rx || dx < -2 * rx || dy > 2 * ry || dy < -2 * ry;
             if (far2 || (((tr->tick ^ tr->cars[i].serial) & 1UL) &&
                          (dx > rx || dx < -rx || dy > ry || dy < -ry))) {
                 tr->stat_halfrate++;
@@ -8781,6 +8809,13 @@ void gta_traffic_tick(gta_traffic *tr, const gta_map *m, long cam_x, long cam_y)
                 keep++;
                 continue;
             }
+            if (tr->cam2_on && (dx > rr || dy > rr)) {
+                int dx2 = (int)(c->x >> (FP + 5)) - tr->cam2_bx;
+                int dy2 = (int)(c->y >> (FP + 5)) - tr->cam2_by;
+                if (dx2 < 0) dx2 = -dx2;
+                if (dy2 < 0) dy2 = -dy2;
+                if (dx2 <= rr && dy2 <= rr) { dx = 0; dy = 0; }
+            }
             if (dx > rr || dy > rr || c->done)
                 continue;
             if (keep != i)
@@ -8802,6 +8837,10 @@ void gta_traffic_tick(gta_traffic *tr, const gta_map *m, long cam_x, long cam_y)
         tr->spawn_wait--;
     } else if (tr->n < GTA_MAX_CARS) {
         tr->spawn_wait = GTA_TRAFFIC_SPAWN_TICKS;
+        if (tr->cam2_on && (tr->spawn_alt ^= 1)) {
+            camx = tr->cam2_bx;
+            camy = tr->cam2_by;
+        }
         park_band(tr, m, camx, camy,
                   gta_traffic_ring_lo(tr->view_blocks),
                   gta_traffic_ring_hi(tr->view_blocks), tr->fleet_cap);

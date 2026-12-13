@@ -8,6 +8,7 @@
 #include "gta_player.h"
 #include "gta_nav.h"
 #include "gta_trig.h"
+#include "gta_arena.h"  /* MP-HOOK A */
 
 #define FP 16
 
@@ -68,6 +69,7 @@ static int ground_at(const gta_map *m, int bx, int by, int z)
 {
     /* gta_map_ground_type(), not the block's bits: a block the file leaves
      * out of a pavement is still pavement. See gta_map.c. */
+    if (GTA_ARENA_OUT(bx, by)) return GTA_GROUND_BUILDING;  /* MP-HOOK A */
     return gta_map_ground_type(m, bx, by, z);
 }
 

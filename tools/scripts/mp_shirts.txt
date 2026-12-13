@@ -1,0 +1,128 @@
+wait 30
+goto 62 74
+face 0
+wait 10
+p2spawn 16 0
+wait 130
+shirt 2 1
+wait 2
+film 1
+wait 2
+shirt 2 5
+wait 2
+film 1
+wait 2
+shirt 2 10
+wait 2
+film 1
+wait 2
+shirt 2 15
+wait 2
+film 1
+wait 2
+shirt 2 20
+wait 2
+film 1
+wait 2
+shirt 2 25
+wait 2
+film 1
+wait 2
+shirt 2 30
+wait 2
+film 1
+wait 2
+shirt 2 35
+wait 2
+film 1
+wait 2
+shirt 2 45
+wait 2
+film 1
+wait 2
+shirt 2 50
+wait 2
+film 1
+wait 2
+shirt 2 60
+wait 2
+film 1
+wait 2
+shirt 2 70
+wait 2
+film 1
+wait 2
+shirt 2 80
+wait 2
+film 1
+wait 2
+shirt 2 90
+wait 2
+film 1
+wait 2
+shirt 2 100
+wait 2
+film 1
+wait 2
+shirt 2 110
+wait 2
+film 1
+wait 2
+shirt 2 120
+wait 2
+film 1
+wait 2
+shirt 2 128
+wait 2
+film 1
+wait 2
+shirt 2 142
+wait 2
+film 1
+wait 2
+shirt 2 146
+wait 2
+film 1
+wait 2
+shirt 2 150
+wait 2
+film 1
+wait 2
+shirt 2 155
+wait 2
+film 1
+wait 2
+shirt 2 160
+wait 2
+film 1
+wait 2
+shirt 2 165
+wait 2
+film 1
+wait 2
+shirt 2 170
+wait 2
+film 1
+wait 2
+shirt 2 175
+wait 2
+film 1
+wait 2
+shirt 2 188
+wait 2
+film 1
+wait 2
+shirt 2 190
+wait 2
+film 1
+wait 2
+shirt 2 200
+wait 2
+film 1
+wait 2
+shirt 2 220
+wait 2
+film 1
+wait 2
+wait 10
+p2 wait 600

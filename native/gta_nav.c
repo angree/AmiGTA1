@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "gta_nav.h"
+#include "gta_arena.h"  /* MP-HOOK A */
 
 /* The block's low byte, plus the original's slope bit.
  *
@@ -368,6 +369,7 @@ void gta_nav_update(gta_nav *nav, const gta_map *m, int bx, int by, int bz)
     if (bz < 0 || bz >= GTA_MAP_LAYERS) return;
     nav->b[((long)bz << 16) | ((long)by << 8) | bx] = nav_byte(m, bx, by, bz);
     gta_nav_set_wall(nav, bx, by, bz, wall_bits(m, nav->style, bx, by, bz));
+    gta_arena_nav_fix(nav, bx, by, bz);  /* MP-HOOK A */
 }
 
 unsigned char gta_nav_at(const gta_nav *nav, int bx, int by, int bz)

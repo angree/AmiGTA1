@@ -27,6 +27,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 
 #include "amiga_gfx.h"
@@ -58,6 +59,35 @@
 #include "gta_snd.h"
 #include "gta_iff.h"
 #include "amiga_wblaunch.h"
+#include "amiga_joy.h"
+#include "gta_mp.h"
+#include "gta_mphud.h"  /* MP-HOOK E */
+#include "gta_hash.h"   /* MP-HOOK D */
+#include "gta_arena.h"  /* MP-HOOK A */
+
+/* THE PLAYERS (MULTIPLAYER_PLAN.md M1). `P_` is the one being simulated;
+ * the old names below are macros onto it, so single-player code is
+ * unchanged and plays as players[0]. */
+static gta_mp_player players[GTA_MP_MAX];
+static gta_mp_player *P_ = &players[0];
+static int mp_count = 1;
+/* ONE SCREEN, SPLIT (MULTIPLAYER_PLAN.md 5a): 1 while two players are too
+ * far apart for one picture. Decided once a tick in cam_follow(). */
+static int mp_split;
+/* EACH PLAYER'S SHIRT: a ped palette remap (0 = the original's yellow),
+ * the same colour as his name on the scoreboard and his arrow (gta_mphud.c:
+ * yellow, red, green, cyan). Picked off frames of `tools/scripts/
+ * mp_shirts.txt` (tags shirts, shirts2): 15 red and 5 cyan are on nobody
+ * in the street (the dress list is 39-41, 132-140, 177-187), 139 green
+ * is the brightest green there is. `shirt <k> <remap>` tries others. */
+static int mp_shirt[GTA_MP_MAX] = { 0, 15, 139, 5 };
+/* ...and how: 0 SIDE BY SIDE (the default - the window is wider than it is
+ * tall, so two tall halves show more round each player than two flat
+ * ones), 1 ONE ABOVE THE OTHER. V switches. */
+static int mp_split_dir;
+/* the sprites' margin at the picture's edge, for the leash and the split */
+#define MP_LEASH_MARGIN_X 48
+#define MP_LEASH_MARGIN_Y 40
 
 /* THE SCREEN, AND WHY IT IS A RUNTIME CHOICE AGAIN.
  *
@@ -172,6 +202,23 @@ static const gta_level levels[GTA_LEVELS] = {
     { 202, "miami.cmp", "style003.til", "level003.snd", "VICE CITY 1" },
     { 203, "miami.cmp", "style003.til", "level003.snd", "VICE CITY 2" },
 };
+/* ARE THIS LEVEL'S FILES THERE? San Andreas and Vice City are two more
+ * files each the player converts himself (the README's STEP 3). Without
+ * them the game used to leave with code 20 the moment he picked one; now
+ * the title's level line simply passes over a city that is not there. */
+static int level_ready(int k)
+{
+    char p_[64];
+    FILE *f_;
+    snprintf(p_, sizeof p_, GTA_DIR "GTADATA/%s", levels[k].til);
+    if (!(f_ = fopen(p_, "rb"))) return 0;
+    fclose(f_);
+    snprintf(p_, sizeof p_, GTA_DIR "GTADATA/%s", levels[k].map);
+    if (!(f_ = fopen(p_, "rb"))) return 0;
+    fclose(f_);
+    return 1;
+}
+
 static int  g_level;                     /* index into levels[] */
 static int  g_level_direct;              /* came back as a chosen level: no title screen */
 static int  g_level_next_ticks;          /* passed: ticks until the next level loads */
@@ -232,7 +279,19 @@ static char tiles_path[64], map_path[64], sfx_path[64];
 #define KEY_BACKSPACE 0x41  /* the name entry */
 #define KEY_DEL    0x46
 #define KEY_NUMSTAR 0x5D    /* the callmenigel cheat */
+#define KEY_V      0x34     /* two players: side by side / one above the other */
 #define KEY_R      0x13     /* the title: reset the player */
+/* PLAYER 2 ON THE SAME KEYBOARD (MULTIPLAYER_PLAN.md 5a): W A S D move,
+ * F fires, E gets in and out, Q the next weapon, left Alt the handbrake /
+ * jump. Only while there is a player 2. */
+#define KEY_P2_UP    0x11   /* W */
+#define KEY_P2_LEFT  0x20   /* A */
+#define KEY_P2_DOWN  0x21   /* S */
+#define KEY_P2_RIGHT 0x22   /* D */
+#define KEY_P2_FIRE  0x23   /* F */
+#define KEY_P2_ENTER 0x12   /* E */
+#define KEY_P2_NEXT  0x10   /* Q */
+#define KEY_P2_JUMP  0x64   /* left Alt */
 
 /* Function keys. F1..F10 are 0x50..0x59 on the Amiga keyboard. */
 #define KEY_F1     0x50
@@ -706,8 +765,16 @@ static int jail_free;           /* the get-out-of-jail-free card */
  *     dump                            write frame_live.raw
  * Missing file means no script - the keyboard is live as always. */
 #define AUTODRIVE_MAX 64
-static struct { int op, t, thr, brk, st, hb; } adq[AUTODRIVE_MAX];
-static int adq_n, adq_i, adq_left;
+/* ONE QUEUE PER PLAYER (MULTIPLAYER_PLAN.md M3): lines starting `p2 ` go
+ * to player 2's. `adq`, `adq_n`, `adq_i`, `adq_left` name the queue being
+ * read or run, adq_qk; it is 0 everywhere but in the parser and the runner. */
+typedef struct { int op, t, thr, brk, st, hb; } adq_entry;
+static struct { adq_entry e[AUTODRIVE_MAX]; int n, i, left; } adq_q[2];
+static int adq_qk;
+#define adq      (adq_q[adq_qk].e)
+#define adq_n    (adq_q[adq_qk].n)
+#define adq_i    (adq_q[adq_qk].i)
+#define adq_left (adq_q[adq_qk].left)
 /* Set when Work:reload.txt was seen - see the poll in the tick loop. */
 static int g_reload;
 /* The fleet's odometer at the last five-second report; see the report itself. */
@@ -786,8 +853,8 @@ static unsigned long arrow_ped_h;
  * Set from the fleet when he gets in and handed back to it when he gets out;
  * zero when he is on foot. Without it a stolen car is a NEW car the moment
  * the door shuts and STEAL / CHECK_CAR have nothing to compare against. */
-static unsigned long veh_serial;
-static int veh_mission;         /* ...and whether it belongs to a job */
+#define veh_serial  (P_->veh_serial)
+#define veh_mission (P_->veh_mission)  /* ...and whether it belongs to a job */
 
 /* A MIRROR OF THE CAR HE IS DRIVING. `veh` and `in_car` are locals of main()
  * and the script's callbacks are file-scope, so the sim tick copies over the
@@ -797,9 +864,11 @@ static int veh_mission;         /* ...and whether it belongs to a job */
 /* THE CAR IN THE AIR - see the note over the take-off test below. `veh_z` is
  * height above the layer's own surface in 16.16 world pixels, `veh_vz` the
  * rate, `veh_lift` how many ticks of climb are left. */
-static long veh_z, veh_vz;
-static int  veh_lift, veh_air;
-static long veh_air_from;               /* how far it has flown, world px */
+#define veh_z        (P_->veh_z)
+#define veh_vz       (P_->veh_vz)
+#define veh_lift     (P_->veh_lift)
+#define veh_air      (P_->veh_air)
+#define veh_air_from (P_->veh_air_from)  /* how far it has flown, world px */
 
 /* The original's numbers, halved twice over: its world unit is half this
  * port's pixel and its tick is half as long, so 8 units of gravity a tick
@@ -870,7 +939,7 @@ static void script_arrow(void *ctx, int on, long wx, long wy)
  * one place, so there is nowhere for a fourth thing to be forgotten. */
 /* The version goes on the screen's title bar, where a tester can read it
  * without a log. Bump it here and nowhere else. */
-#define GTA_VERSION "v0.7.8"
+#define GTA_VERSION "v0.7.9"
 /* The native MorphOS build says so on its title bar; the 68k build is the
  * same program on AmigaOS, AROS and MorphOS's 68k emulation. */
 #ifdef __MORPHOS__
@@ -1008,6 +1077,7 @@ static int toggle_bar(gta_view *v)
 {
     int want = !g_show_bar;
 
+    amiga_joy_close();
     amigagfx_close();
     if (open_display(v, want)) {
         g_show_bar = want;
@@ -1016,6 +1086,7 @@ static int toggle_bar(gta_view *v)
         return 1;
     }
 
+    amiga_joy_close();
     amigagfx_close();
     if (open_display(v, g_show_bar)) {
         printf("gta: title bar %s REFUSED - kept %s\n",
@@ -1288,6 +1359,68 @@ static void mode_apply(gta_view *v)
     gta_render_set_zoom(v, zoom_eff() / mode_scale);
 }
 
+/* SPLIT SCREEN: player k's part of the window - side by side (left player
+ * 1, right player 2, each an even number of pixels wide) or one above the
+ * other (top player 1), a black gap between them. The same arithmetic as
+ * mode_apply(), which has just set the whole window. */
+static void split_rect(int k, int *x0, int *y0, int *sw, int *sh)
+{
+    int w = render_w() / mode_scale;
+    int h = render_h() / mode_scale;
+    if (mp_split_dir == 0) {
+        *sw = ((w - 2) / 2) & ~1;
+        *sh = h;
+        *x0 = k ? w - *sw : 0;
+        *y0 = 0;
+    } else {
+        *sw = w;
+        *sh = (h - 1) / 2;
+        *x0 = 0;
+        *y0 = k ? *sh + 1 : 0;
+    }
+}
+
+static unsigned char *split_at(int x, int y, int *pitch)
+{
+    if (mode_scale == 2) {
+        *pitch = LOW_W;
+        return low_buffer + (long)(render_y() / 2 + y) * LOW_W + render_x() / 2 + x;
+    }
+    *pitch = g_pitch;
+    return g_chunky + (long)(render_y() + y) * g_pitch + render_x() + x;
+}
+
+static void split_target(gta_view *v, int k)
+{
+    int x0, y0, sw, sh, pitch;
+    unsigned char *d;
+    split_rect(k, &x0, &y0, &sw, &sh);
+    d = split_at(x0, y0, &pitch);
+    gta_render_target(v, d, sw, sh, pitch);
+}
+
+/* ...and the gap between them, in palette 0. */
+static void split_line(void)
+{
+    int x0, y0, sw, sh, pitch, y;
+    unsigned char *d;
+    split_rect(0, &x0, &y0, &sw, &sh);
+    if (mp_split_dir == 0) {
+        int gx, gw;
+        int x1, y1, sw1, sh1;
+        split_rect(1, &x1, &y1, &sw1, &sh1);
+        gx = sw;
+        gw = x1 - sw;
+        for (y = 0; y < sh; y++) {
+            d = split_at(gx, y, &pitch);
+            memset(d, 0, (size_t)gw);
+        }
+    } else {
+        d = split_at(0, sh, &pitch);
+        memset(d, 0, (size_t)sw);
+    }
+}
+
 /* SWITCHING F4's MODE, including the two that change the SCREEN.
  *
  * The four small modes are a rectangle inside the display the settings asked
@@ -1305,12 +1438,14 @@ static int view_mode_set(gta_view *v, int want)
     if (sw != g_screen_w || sh != g_screen_h) {
         int ow = g_screen_w, oh = g_screen_h;
         int orw = SCREEN_W, orh = SCREEN_H;
+        amiga_joy_close();
         amigagfx_close();
         g_screen_w = sw;
         g_screen_h = sh;
         g_render_w = g_scale2x ? sw / 2 : sw;
         g_render_h = g_scale2x ? sh / 2 : sh;
         if (!open_display(v, g_show_bar)) {
+            amiga_joy_close();
             amigagfx_close();
             g_screen_w = ow; g_screen_h = oh;
             g_render_w = orw; g_render_h = orh;
@@ -1347,7 +1482,7 @@ static int view_mode_set(gta_view *v, int want)
  * roughly 0.2% - two orders of magnitude below the 3 fps run-to-run spread of
  * the benchmark it sits next to. Leaving it on during the benchmarks is what
  * makes the number on screen and the number in the log the same measurement. */
-static gta_score   score;
+/* `score` is per player since M1: P_->score (gta_mp.h) */
 
 /* WHICH OF THE THREE DISPLAYS. The brief box and the pager are still the
  * one line along the bottom until the UI step; the kind is carried so that
@@ -1387,11 +1522,11 @@ static void script_score(void *ctx, long points)
     (void)ctx;
     if (points <= 0)
         return;
-    paid = points * (score.multiplier > 0 ? score.multiplier : 1);
-    score.score += paid;
-    if (score.score > 999999999L) score.score = 999999999L;
+    paid = points * (P_->score.multiplier > 0 ? P_->score.multiplier : 1);
+    P_->score.score += paid;
+    if (P_->score.score > 999999999L) P_->score.score = 999999999L;
     printf("gta: script - paid %ld (%ld x%d), score %ld\n",
-           paid, points, score.multiplier, score.score);
+           paid, points, P_->score.multiplier, P_->score.score);
     fflush(stdout);
 }
 /* WHAT THE CORNER SHOWS. The weapon and its ammunition live in the main
@@ -1432,14 +1567,102 @@ static gta_font  menu_font;
 static int       have_menu_font;
 static unsigned char front_ink;         /* brightest entry of f_pal */
 
-#define MENU_ITEMS 5
+#define MENU_ITEMS 6
 static const char *const menu_item[MENU_ITEMS] = {
-    "START GAME", "PLAYER", "LEVEL", "OPTIONS", "QUIT"
+    "START GAME", "PLAYER", "LEVEL", "MULTIPLAYER", "OPTIONS", "QUIT"
 };
 #define MENU_PLAYER  1
 #define MENU_LEVEL   2
-#define MENU_OPTIONS 3
-#define MENU_QUIT    4
+#define MENU_MULTI   3
+#define MENU_OPTIONS 4
+#define MENU_QUIT    5
+
+/* THE MULTIPLAYER SETUP (MULTIPLAYER_PLAN.md M9): two players at one
+ * Amiga, chosen on the title's MULTIPLAYER page and kept in PROGDIR:mp.cfg,
+ * because picking an arena in another city restarts the game as that city
+ * (level_switch) and the choice has to survive it. START GAME on the main
+ * page is single player again. A scripted run never reads the file. */
+#define MP_CFG_PATH GTA_DIR "mp.cfg"
+#define MP_ARENAS_MAX 16
+static struct {
+    int  on;                /* 1 = the game starts with two players */
+    int  mode;              /* 0 free roam, 1 deathmatch, 2 points */
+    int  limit_i, time_i;   /* indexes into the tables below */
+    char arena[24];         /* "" = the whole city */
+    int  split_dir;         /* 0 side by side, 1 one above the other */
+} g_mp = { 0, 1, 1, 2, "", 0 };
+static const long mp_limit_kills[5]  = { 3, 5, 10, 20, 50 };
+static const long mp_limit_points[5] = { 5000, 10000, 25000, 50000, 100000 };
+static const int  mp_time_min[5]     = { 0, 2, 5, 10, 20 };   /* 0 = no clock */
+static int g_scripted;      /* an autodrive/autowalk script drives this run */
+
+static void mp_cfg_load(void)
+{
+    FILE *f = fopen(MP_CFG_PATH, "r");
+    char a_[24];
+    if (!f)
+        return;
+    a_[0] = 0;
+    if (fscanf(f, "%d %d %d %d %d %23s", &g_mp.on, &g_mp.mode, &g_mp.limit_i,
+               &g_mp.time_i, &g_mp.split_dir, a_) >= 5) {
+        snprintf(g_mp.arena, sizeof g_mp.arena, "%s", strcmp(a_, "-") ? a_ : "");
+    }
+    fclose(f);
+    if (g_mp.mode < 0 || g_mp.mode > 2) g_mp.mode = 1;
+    if (g_mp.limit_i < 0 || g_mp.limit_i > 4) g_mp.limit_i = 1;
+    if (g_mp.time_i < 0 || g_mp.time_i > 4) g_mp.time_i = 2;
+    g_mp.split_dir = g_mp.split_dir ? 1 : 0;
+}
+
+static void mp_cfg_save(void)
+{
+    FILE *f = fopen(MP_CFG_PATH, "w");
+    if (!f)
+        return;
+    fprintf(f, "%d %d %d %d %d %s\n", g_mp.on, g_mp.mode, g_mp.limit_i,
+            g_mp.time_i, g_mp.split_dir, g_mp.arena[0] ? g_mp.arena : "-");
+    fclose(f);
+}
+
+/* The arenas in GTADATA/arenas.ini, for the ARENA line: name and city.
+ * Test arenas (a name with "test" in it) are left out. */
+static char mp_arena_name[MP_ARENAS_MAX][24];
+static int  mp_arena_city[MP_ARENAS_MAX];
+static int  mp_arenas = -1;
+
+static void mp_arenas_scan(void)
+{
+    FILE *f;
+    char ln[160];
+    mp_arenas = 0;
+    f = fopen(GTA_DIR "GTADATA/arenas.ini", "r");
+    if (!f)
+        return;
+    while (fgets(ln, sizeof ln, f)) {
+        int c;
+        if (ln[0] == '[') {
+            char *e = strchr(ln, ']');
+            if (!e || mp_arenas >= MP_ARENAS_MAX) continue;
+            *e = 0;
+            if (strstr(ln + 1, "test")) continue;
+            snprintf(mp_arena_name[mp_arenas], 24, "%s", ln + 1);
+            mp_arena_city[mp_arenas] = 1;
+            mp_arenas++;
+        } else if (mp_arenas > 0 && sscanf(ln, "city %d", &c) == 1) {
+            mp_arena_city[mp_arenas - 1] = c;
+        }
+    }
+    fclose(f);
+}
+
+static int mp_arena_index(void)
+{
+    int i;
+    for (i = 0; i < mp_arenas; i++)
+        if (!strcmp(mp_arena_name[i], g_mp.arena))
+            return i;
+    return -1;
+}
 
 static gta_career career;      /* see level_over() */
 /* GTA_CHEAT_* typed this session. The original keeps them in RAM until it
@@ -1845,7 +2068,7 @@ static int front_menu(unsigned char *chunky, int pitch)
     /* page 0 the main menu, 1 AMIGA OPTIONS: the settings that make the
      * game playable on a slower machine, changed here and written to
      * gta.prefs at once (gtaprefs.c edits the rest of that file) */
-    int page = 0, osel = 0;
+    int page = 0, osel = 0, msel = 1;
     int sel_level = g_level;            /* the LEVEL line, shown and chosen */
     /* THE NAME ENTRY (the original's state 0xc): RETURN or BACKSPACE on the
      * PLAYER line starts it empty, RETURN keeps it (empty = the built-in
@@ -1898,10 +2121,46 @@ static int front_menu(unsigned char *chunky, int pitch)
                                  gta_career_name(&career, gta_career_slot(&career)));
                     s = menu_caps(ml, cb, sizeof cb);
                 }
-                /* 16 px apart and 14 higher: five lines must clear the
+                /* 14 px apart and 16 higher: six lines must clear the
                  * version number (174), and the font is 14 px tall */
-                menu_line(chunky, pitch, y0 - 14 + i * 16, s, i == sel);
+                menu_line(chunky, pitch, y0 - 16 + i * 14, s, i == sel);
             }
+        } else if (page == 2) {
+            /* THE MULTIPLAYER PAGE: a line saying whose keys are whose,
+             * then the five settings, START and BACK - from row 74, under
+             * the logo; the
+             * version number is not drawn under it */
+            static const char *const mname[3] = { "FREE ROAM", "DEATHMATCH", "POINTS" };
+            char cl[8][32], cb[32];
+            int ai = mp_arena_index();
+            snprintf(cl[0], 32, "P2 KEYS: W A S D F E Q");
+            snprintf(cl[1], 32, "MODE: %s", mname[g_mp.mode]);
+            if (g_mp.mode == 0)
+                snprintf(cl[2], 32, "LIMIT: NONE");
+            else if (g_mp.mode == 1)
+                snprintf(cl[2], 32, "LIMIT: %ld KILLS", mp_limit_kills[g_mp.limit_i]);
+            else
+                snprintf(cl[2], 32, "LIMIT: %ld PTS", mp_limit_points[g_mp.limit_i]);
+            if (g_mp.mode == 0 || mp_time_min[g_mp.time_i] == 0)
+                snprintf(cl[3], 32, "TIME: NO CLOCK");
+            else
+                snprintf(cl[3], 32, "TIME: %d MIN", mp_time_min[g_mp.time_i]);
+            if (ai < 0) {
+                snprintf(cl[4], 32, "ARENA: %s", levels[sel_level].name);
+            } else {
+                char an[24];
+                int j;
+                snprintf(an, sizeof an, "%s", mp_arena_name[ai]);
+                for (j = 0; an[j]; j++)
+                    an[j] = an[j] == '_' ? ' ' : (char)toupper((unsigned char)an[j]);
+                snprintf(cl[4], 32, "ARENA: %s", an);
+            }
+            snprintf(cl[5], 32, "SCREEN: %s", g_mp.split_dir ? "ONE ABOVE" : "SIDE BY SIDE");
+            snprintf(cl[6], 32, "START");
+            snprintf(cl[7], 32, "BACK");
+            for (i = 0; i < 8; i++)
+                menu_line(chunky, pitch, 74 + i * 14, menu_caps(cl[i], cb, sizeof cb),
+                          i > 0 && msel == i);
         } else {
             /* THE OPTIONS: the original's three (the original's routine, rows 1..3)
              * and the Amiga's own CARS, five lines like the main page */
@@ -1919,7 +2178,8 @@ static int front_menu(unsigned char *chunky, int pitch)
         }
         /* The version, clear of the bottom edge - the menu font is fourteen
          * pixels tall and at SCREEN_H - 12 the last two rows were cut. */
-        menu_line(chunky, pitch, SCREEN_H - 26, GTA_VERSION, 0);
+        if (page != 2)
+            menu_line(chunky, pitch, SCREEN_H - 26, GTA_VERSION, 0);
         amigagfx_blit(0, 0, SCREEN_W, SCREEN_H);
         if (menu_dump_req) {
             char fn[48];
@@ -2014,6 +2274,70 @@ static int front_menu(unsigned char *chunky, int pitch)
                 }
                 continue;
             }
+            if (page == 2) {
+                /* MULTIPLAYER: up/down pick (the keys line is not a
+                 * choice), left/right or RETURN change, ESC or BACK return,
+                 * START plays. Every change is written to mp.cfg at once. */
+                int k = ev.code & 0x7F, d = 0;
+                switch (k) {
+                case KEY_UP:    msel = msel <= 1 ? 7 : msel - 1;  break;
+                case KEY_DOWN:  msel = msel >= 7 ? 1 : msel + 1;  break;
+                case KEY_ESC:   page = 0;                         break;
+                case KEY_LEFT:  d = -1;                           break;
+                case KEY_RIGHT: d = 1;                            break;
+                case KEY_RETURN:
+                case KEY_SPACE:
+                    if (msel == 7) { page = 0; break; }
+                    if (msel == 6) {
+                        /* START: the arena's city, or the LEVEL line's */
+                        int ai = mp_arena_index();
+                        int lv = ai >= 0 ? (mp_arena_city[ai] - 1) * 2 : sel_level;
+                        if (lv < 0 || lv >= GTA_LEVELS || !level_ready(lv))
+                            break;
+                        g_mp.on = 1;
+                        mp_cfg_save();
+                        printf("gta: multiplayer - 2 players, mode %d, arena %s, level %d\n",
+                               g_mp.mode, g_mp.arena[0] ? g_mp.arena : "(city)", lv + 1);
+                        fflush(stdout);
+                        if (lv != g_level || g_cheats != cheats_at_load)
+                            level_switch(lv);
+                        quit = lv != g_level || g_cheats != cheats_at_load;
+                        done = 1;
+                        break;
+                    }
+                    d = 1;
+                    break;
+                default: break;
+                }
+                if (d) {
+                    switch (msel) {
+                    case 1: g_mp.mode = (g_mp.mode + 3 + d) % 3; break;
+                    case 2: g_mp.limit_i = (g_mp.limit_i + 5 + d) % 5; break;
+                    case 3: g_mp.time_i = (g_mp.time_i + 5 + d) % 5; break;
+                    case 4: {
+                        /* -1 the whole city, then every arena whose city
+                         * is there */
+                        int ai = mp_arena_index(), n_ = 0;
+                        do {
+                            ai += d;
+                            if (ai >= mp_arenas) ai = -1;
+                            if (ai < -1) ai = mp_arenas - 1;
+                        } while (++n_ <= mp_arenas && ai >= 0
+                                 && !level_ready((mp_arena_city[ai] - 1) * 2));
+                        snprintf(g_mp.arena, sizeof g_mp.arena, "%s",
+                                 ai >= 0 ? mp_arena_name[ai] : "");
+                        break;
+                    }
+                    case 5: g_mp.split_dir = !g_mp.split_dir; break;
+                    default: break;
+                    }
+                    if (msel >= 1 && msel <= 5) {
+                        g_mp.on = 0;
+                        mp_cfg_save();
+                    }
+                }
+                continue;
+            }
             if (page == 1) {
                 /* AMIGA OPTIONS: up/down pick; on CARS left/right step the
                  * limit by 4 and RETURN/SPACE step it up, wrapping 50 -> 6;
@@ -2081,12 +2405,25 @@ static int front_menu(unsigned char *chunky, int pitch)
             case KEY_RETURN:
             case KEY_SPACE:
                 if (sel == MENU_OPTIONS) { page = 1; osel = 0; break; }
+                if (sel == MENU_MULTI) {
+                    if (mp_arenas < 0) mp_arenas_scan();
+                    page = 2; msel = 1;
+                    break;
+                }
                 if (sel == MENU_PLAYER) { naming = 1; nbuf[0] = 0; break; }
                 if (sel == MENU_LEVEL) {
+                    int n_ = 0, from_ = sel_level;
                     do sel_level = (sel_level + 1) % GTA_LEVELS;
-                    while (!gta_career_unlocked(&career,
-                               gta_career_slot(&career), sel_level));
+                    while (++n_ < GTA_LEVELS
+                           && !(gta_career_unlocked(&career,
+                                    gta_career_slot(&career), sel_level)
+                                && level_ready(sel_level)));
+                    if (!level_ready(sel_level)) sel_level = from_;
                     break;
+                }
+                if (sel == 0 && g_mp.on) {
+                    g_mp.on = 0;            /* START GAME = one player */
+                    mp_cfg_save();
                 }
                 /* START on a level other than the one loaded, or with a
                  * cheat typed since it was: the game leaves and comes back
@@ -2115,11 +2452,16 @@ static int front_menu(unsigned char *chunky, int pitch)
                            gta_career_name(&career, s_));
                     fflush(stdout);
                 }
-                if (sel == MENU_LEVEL)
+                if (sel == MENU_LEVEL) {
+                    int n_ = 0, from_ = sel_level;
                     do sel_level = (sel_level + ((ev.code & 0x7F) == KEY_RIGHT
                                                  ? 1 : GTA_LEVELS - 1)) % GTA_LEVELS;
-                    while (!gta_career_unlocked(&career,
-                               gta_career_slot(&career), sel_level));
+                    while (++n_ < GTA_LEVELS
+                           && !(gta_career_unlocked(&career,
+                                    gta_career_slot(&career), sel_level)
+                                && level_ready(sel_level)));
+                    if (!level_ready(sel_level)) sel_level = from_;
+                }
                 break;
             default: break;
             }
@@ -2258,7 +2600,7 @@ static int g_paused;
 /* IN THE WATER: ticks since he went in, 0 = not. The original (the original's routine,
  * state 0x30) takes 3 health an original tick: a second and a half from full.
  * There is no swimming and the sprites of it are not drawn: he goes under. */
-static int player_drown;
+#define player_drown (P_->drown)
 
 /* THE CAREER (the research notes): Work:player_a.dat, the original's own
  * file, read at the start and written after every level. */
@@ -2271,7 +2613,7 @@ static void level_over(int code)
     if (g_endscreen)
         return;
     end_result = code;
-    end_score = score.score;
+    end_score = P_->score.score;
     gta_career_record_level(&career, g_level, end_score, code);
     printf("gta: career - level %d over, result %d, score %ld; best %ld%s%s;"
            " next level %s\n", g_level + 1, code, end_score,
@@ -2390,7 +2732,7 @@ static void end_screen_draw(unsigned char *chunky, int pitch,
         yl += lh;
         for (k = 0; k < 7; k++) {
             if (yl > y0 + h - 2 * lh) break;     /* a long result text: the hint's line */
-            snprintf(ln, sizeof ln, "%ld", score.total[ckind[k]]);
+            snprintf(ln, sizeof ln, "%ld", P_->score.total[ckind[k]]);
             gta_font_draw_shadow(f, chunky, pitch, SCREEN_W, SCREEN_H, x0 + 6, yl,
                                  text_or(ckey[k], cname[k]));
             gta_font_draw_shadow(f, chunky, pitch, SCREEN_W, SCREEN_H,
@@ -2475,10 +2817,10 @@ static unsigned int quit_poll;  /* frames under the card, for the reload poll */
 /* THE PLAYER'S LIFE. Health 100, four lives at the start as the original
  * gives; armour is the pickup's three hits; a burning player loses a point
  * a tick for a hundred ticks. Nothing heals but the hospital. */
-static int player_health = 100;
-static int player_armour;
-static int player_lives = 4;
-static int player_burning;
+#define player_health  (P_->health)
+#define player_armour  (P_->armour)
+#define player_lives   (P_->lives)
+#define player_burning (P_->burning)
 /* THE SPEED-UP, powerup kinds 6, 7 and 8. The original asks
  * whether the player is in a car: on foot it starts a timer of 0x177 ticks
  * (375, fifteen seconds at the game's 25 Hz) and says "speed!"; in a car it
@@ -2491,7 +2833,7 @@ static int player_burning;
  * man's pace is what a drug called "speed" should feel like; a quarter more
  * top speed is what a car can take without the handling going with it. */
 #define SPEED_TICKS 375
-static int player_speed;        /* ticks of speed-up left, on foot */
+#define player_speed (P_->speed_up)   /* ticks of speed-up left, on foot */
 
 /* ONE TICK OF THE ARROW. See script_arrow() for where the rule comes from.
  * Everything is in world pixels (half the original's units), so its 0x20 is
@@ -2939,7 +3281,7 @@ static void hud_score(unsigned char *chunky, int pitch)
     int right = present_x() + render_w() - 2;
     int top   = present_y();
 
-    p = gta_hud_int(line, score.score);
+    p = gta_hud_int(line, P_->score.score);
     *p = 0;
     if (have_score_font) {
         /* score1.fon: the ten digits, '0' first - the font's characters
@@ -2987,11 +3329,11 @@ static void hud_score(unsigned char *chunky, int pitch)
      * player earns, so it belongs beside the number it acts on. */
     /* ...always, x1 included: the original's routine draws it with no test on the
      * value (audit of v0.7.1 against the original) */
-    if (score.multiplier >= 1) {
+    if (P_->score.multiplier >= 1) {
         char m[8];
         char *q = m;
         *q++ = 'x';
-        q = gta_hud_int(q, score.multiplier);
+        q = gta_hud_int(q, P_->score.multiplier);
         *q = 0;
         if (have_mult) {
             char g[8];
@@ -3167,9 +3509,9 @@ static void hud_score(unsigned char *chunky, int pitch)
      * and y = 0. Each head keeps its OWN flash timer and
      * changes state every other frame, which is why the row shimmers rather
      * than blinking in unison. */
-    if (score.level > 0) {
+    if (P_->score.level > 0) {
         static unsigned char head_on[4], head_t[4];
-        int n = score.level > 4 ? 4 : score.level, k;
+        int n = P_->score.level > 4 ? 4 : P_->score.level, k;
         int iw = hud_icon >= 0
                ? gta_hud_sprite_w(&tiles, hud_icon + HUD_ICON_COP) + 1
                : GTA_HUD_COP_W;
@@ -3230,7 +3572,45 @@ static void hud_score(unsigned char *chunky, int pitch)
                            hud_icon + HUD_ICON_KEY + (ind_on ? 1 : 0));
             y += gta_hud_sprite_h(&tiles, hud_icon + HUD_ICON_KEY) + 2;
         }
+        /* IN A MATCH every player's health matters, so it is printed under
+         * his column; and player 2 gets the same column, in the bottom half
+         * of the window - his strip when the screen is split. */
+        if (mp_count > 1) {
+            char hp_[12];
+            gta_mp_player *q_ = &players[1];
+            /* side by side: the right half, under the scoreboard and the
+             * clock in the middle; otherwise the top of the bottom half */
+            int y2 = mp_split_dir == 0 ? top + 52 : top + present_h() / 2 + 3;
+            int w2 = q_->weapon;
+            int x2 = mp_split_dir == 0 ? present_x() + render_w() / 2 + 3 : x;
+            snprintf(hp_, sizeof hp_, "HP %d", player_health < 0 ? 0 : player_health);
+            gta_hud_text(chunky, pitch, SCREEN_W, SCREEN_H, x, y + 2, hp_);
+            if (w2 > 0 && w2 <= 4) {
+                char n[8];
+                int iw = gta_hud_sprite_w(&tiles, hud_icon + HUD_ICON_WEAPON + w2 - 1);
+                gta_hud_sprite(chunky, pitch, SCREEN_W, SCREEN_H, x2, y2, &tiles,
+                               hud_icon + HUD_ICON_WEAPON + w2 - 1);
+                *gta_hud_int(n, q_->ammo[w2]) = 0;
+                gta_hud_text(chunky, pitch, SCREEN_W, SCREEN_H,
+                             x2 + iw + 2, y2 + 6, n);
+                y2 += gta_hud_sprite_h(&tiles, hud_icon + HUD_ICON_WEAPON + w2 - 1) + 2;
+            }
+            if (q_->armour > 0) {
+                char n2[8];
+                gta_hud_sprite(chunky, pitch, SCREEN_W, SCREEN_H, x2, y2, &tiles,
+                               hud_icon + HUD_ICON_ARMOUR + (ind_on ? 1 : 0));
+                *gta_hud_int(n2, q_->armour) = 0;
+                gta_hud_text(chunky, pitch, SCREEN_W, SCREEN_H,
+                             x2 + gta_hud_sprite_w(&tiles, hud_icon + HUD_ICON_ARMOUR)
+                               + 2, y2 + 6, n2);
+                y2 += gta_hud_sprite_h(&tiles, hud_icon + HUD_ICON_ARMOUR) + 2;
+            }
+            snprintf(hp_, sizeof hp_, "P2 HP %d", q_->health < 0 ? 0 : q_->health);
+            gta_hud_text(chunky, pitch, SCREEN_W, SCREEN_H, x2, y2 + 2, hp_);
+        }
     }
+    gta_mphud_draw(&gta_mphud_state, chunky, pitch, SCREEN_W, SCREEN_H, present_x(), top, render_w(), present_h(), /* MP-HOOK E */
+                   have_pager ? &pager_font : 0, &tiles, arrow_sprite); /* MP-HOOK E */
     /* last, over everything the HUD put down */
     if (g_endscreen)
         end_screen_draw(chunky, pitch, present_x(), top, render_w(), present_h());
@@ -3679,7 +4059,7 @@ static gta_sfx   sfx;
 static gta_weapons weapons;
 static gta_marks marks;
 static gta_view  view;
-static gta_player player;
+#define player (P_->body)
 
 /* ---- WHAT A JOB DOES TO CARS ---------------------------------------------
  *
@@ -3771,9 +4151,9 @@ static unsigned long script_player_car(void *ctx)
 static void script_mission_done(void *ctx)
 {
     (void)ctx;
-    score.multiplier++;
+    P_->score.multiplier++;
     printf("gta: script - mission complete, multiplier x%d\n",
-           score.multiplier);
+           P_->score.multiplier);
     fflush(stdout);
 }
 
@@ -3958,12 +4338,12 @@ static int script_onscreen(void *ctx, long wx, long wy)
 static void script_drop_wanted(void *ctx)
 {
     (void)ctx;
-    if (score.heat || score.level) {
+    if (P_->score.heat || P_->score.level) {
         printf("gta: script - the wanted level is dropped (was %d)\n",
-               score.level);
+               P_->score.level);
         fflush(stdout);
     }
-    gta_score_clear_heat(&score);
+    gta_score_clear_heat(&P_->score);
     gta_traffic_cops_give_up(&traffic);
     gta_traffic_police_reset(&traffic);
 }
@@ -4025,7 +4405,7 @@ static unsigned long script_car_on_driven(void *ctx, int line, int model_id,
 static long script_score_now(void *ctx)
 {
     (void)ctx;
-    return score.score;
+    return P_->score.score;
 }
 
 /* EXPLODE / PLAIN_EXPL_BUILDING - see gta_weapons_explode_face(). The layer
@@ -4045,7 +4425,7 @@ static void script_explode(void *ctx, int line, int bx, int by, int face,
     if (lz < 0) lz = gta_script_stand_layer(&nav, bx, by);
     if (lz < 0) lz = player.layer;
     gta_weapons_explode_face(&weapons, bx, by, lz, face, &peds, &traffic,
-                             &score, 0, &wx, &wy);
+                             &P_->score, 0, &wx, &wy);
     /* EXPLODE leaves rubble at the wall; PLAIN_EXPL_BUILDING does not */
     if (debris)
         gta_marks_debris(&marks, bx, by, lz, face);
@@ -4408,11 +4788,11 @@ static void alarms_tick(long px, long py)
 static void script_robbery(void *ctx)
 {
     (void)ctx;
-    score.heat += 1000;
-    if (score.heat > GTA_HEAT_CAP) score.heat = GTA_HEAT_CAP;
-    gta_score_force_level(&score, 4);
+    P_->score.heat += 1000;
+    if (P_->score.heat > GTA_HEAT_CAP) P_->score.heat = GTA_HEAT_CAP;
+    gta_score_force_level(&P_->score, 4);
     printf("gta: script - BANK_ROBBERY: heat %d, wanted level %d\n",
-           score.heat, score.level);
+           P_->score.heat, P_->score.level);
     fflush(stdout);
 }
 
@@ -4541,7 +4921,7 @@ static void bombs_tick(gta_veh *vp, int in_a_car)
         fflush(stdout);
         bombs[k].h = 0;
         gta_weapons_explode(&weapons, bx_, by_, layer_, &peds, &traffic,
-                            &score, 0);
+                            &P_->score, 0);
         if (is_player) {
             vp->damage = GTA_CAR_WRECKED;
             vp->fuse = 1;
@@ -5001,12 +5381,12 @@ static void script_ped_explode(void *ctx, unsigned long h)
             script_wreck_req = 1;
         } else {
             gta_weapons_explode(&weapons, player.x, player.y, player.layer,
-                                &peds, &traffic, &score, 0);
+                                &peds, &traffic, &P_->score, 0);
         }
         printf("gta: script - EXPL_PED: the player%s\n",
                script_in_car ? " (his car)" : "");
     } else if (gta_peds_find(&peds, h, &x, &y, &layer, &alive) && alive) {
-        gta_weapons_explode(&weapons, x, y, layer, &peds, &traffic, &score, 0);
+        gta_weapons_explode(&weapons, x, y, layer, &peds, &traffic, &P_->score, 0);
         printf("gta: script - EXPL_PED %lu at (%ld,%ld)\n", h, x >> 16, y >> 16);
     }
     fflush(stdout);
@@ -5043,13 +5423,13 @@ static void script_add_life(void *ctx)
  * script means "more", so three goes to four here. */
 static void script_inc_heads(void *ctx, int n)
 {
-    int lv = score.level, to;
+    int lv = P_->score.level, to;
     (void)ctx;
     if (lv >= 4) return;
     to = (n <= 0) ? 4 : lv + n;
     if (lv == 3 || to > 4) to = 4;
-    gta_score_force_level(&score, to);
-    printf("gta: script - INC_HEADS %d: wanted level %d -> %d\n", n, lv, score.level);
+    gta_score_force_level(&P_->score, to);
+    printf("gta: script - INC_HEADS %d: wanted level %d -> %d\n", n, lv, P_->score.level);
     fflush(stdout);
 }
 
@@ -5324,13 +5704,13 @@ static int script_bombshop(void *ctx, int cost)
         return 0;
     if (cost <= 0)
         cost = 5000;
-    if (score.score < cost) {
+    if (P_->score.score < cost) {
         script_named_text(ctx, "no_respray");
         return 0;
     }
-    script_named_text(ctx, score.score == cost ? "all_your" : "bomb_added");
-    score.score -= cost;
-    if (score.score < 0) score.score = 0;
+    script_named_text(ctx, P_->score.score == cost ? "all_your" : "bomb_added");
+    P_->score.score -= cost;
+    if (P_->score.score < 0) P_->score.score = 0;
     script_setbomb(ctx, veh_serial, 1);
     return 1;
 }
@@ -5866,28 +6246,544 @@ static int armed_sprite(const gta_player *p, int punch_left, int armed)
 #define ARMED_NOW (fire_held && weapon != 0 && !in_car && !enter_anim \
                    && !vault && !slide)
 
+/* main()'s per-player locals, now players[] fields (gta_mp.h) */
+#define walk_mode      (P_->walk_mode)
+#define in_car         (P_->in_car)
+#define enter_req      (P_->enter_req)
+#define enter_anim     (P_->enter_anim)
+#define enter_step     (P_->enter_step)
+#define enter_tick     (P_->enter_tick)
+#define enter_cop      (P_->enter_cop)
+#define enter_model    (P_->enter_model)
+#define enter_face     (P_->enter_face)
+#define enter_remap    (P_->enter_remap)
+#define enter_damage   (P_->enter_damage)
+#define enter_bike     (P_->enter_bike)
+#define enter_driver   (P_->enter_driver)
+#define vault          (P_->vault)
+#define vault_pending  (P_->vault_pending)
+#define vault_step     (P_->vault_step)
+#define vault_tick     (P_->vault_tick)
+#define vault_head     (P_->vault_head)
+#define vault_hold     (P_->vault_hold)
+#define vault_dx       (P_->vault_dx)
+#define vault_dy       (P_->vault_dy)
+#define slide          (P_->slide)
+#define slide_tick     (P_->slide_tick)
+#define jump_req       (P_->jump_req)
+#define fire_held      (P_->fire_held)
+#define fire_cool      (P_->fire_cool)
+#define weapon         (P_->weapon)
+#define ammo           (P_->ammo)
+#define ammo_sub       (P_->ammo_sub)
+#define inf_w          (P_->inf_w)
+#define inf_ticks      (P_->inf_ticks)
+#define inf_save_w     (P_->inf_save_w)
+#define inf_save_ammo  (P_->inf_save_ammo)
+#define punch_left     (P_->punch_left)
+#define enter_cx       (P_->enter_cx)
+#define enter_cy       (P_->enter_cy)
+#define enter_x0       (P_->enter_x0)
+#define enter_y0       (P_->enter_y0)
+#define enter_dx       (P_->enter_dx)
+#define enter_dy       (P_->enter_dy)
+#define enter_a0       (P_->enter_a0)
+#define door_tick      (P_->door_tick)
+#define busted_now     (P_->busted_now)
+#define enter_walk_len (P_->enter_walk_len)
+#define enter_walk_t   (P_->enter_walk_t)
+#define handbrake      (P_->handbrake)
+#define veh            (P_->veh)
+
+/* Where player k is: his car's centre when he drives, else himself. */
+static void mp_pos(int k, long *x, long *y)
+{
+    gta_mp_player *was = P_;
+    P_ = &players[k];
+    *x = in_car ? veh.ox : player.x;
+    *y = in_car ? veh.oy : player.y;
+    P_ = was;
+}
+
+/* THE CAMERA ON THE PLAYER(S). Called at the start of every simulation tick
+ * as well as before drawing (MP-HOOK D, DETERMINISM_AUDIT.md): the traffic
+ * and the peds spawn and retire around view.cam_x/y, and when the camera
+ * moved only once a FRAME, the second and later ticks of a frame saw a
+ * stale one - so the city depended on the frame rate (parity_m6b 800 at 50
+ * MIPS, 1600 at 27). With several players it is the middle of the living
+ * ones, at the player's own zoom: the camera never zooms by itself, every
+ * zoom change rebuilds the renderer's lid cache - see mp_leash_out(). */
+static void cam_follow(void)
+{
+    /* TWO PLAYERS ON ONE SCREEN SPLIT when they no longer fit in one
+     * picture, and join again only once they are well inside it (75 %), so
+     * the screen does not flicker between the two at the boundary. */
+    if (mp_count == 2 && players[0].respawn == 0 && players[1].respawn == 0) {
+        int z = zoom_eff() > 0 ? zoom_eff() : 32;
+        long mx = ((long)render_w() * 32 / z) - 2 * MP_LEASH_MARGIN_X;
+        long my = ((long)render_h() * 32 / z) - 2 * MP_LEASH_MARGIN_Y;
+        long ax, ay, bx, by, dx, dy;
+        mp_pos(0, &ax, &ay);
+        mp_pos(1, &bx, &by);
+        dx = (ax - bx) >> 16; if (dx < 0) dx = -dx;
+        dy = (ay - by) >> 16; if (dy < 0) dy = -dy;
+        if (!mp_split && (dx > mx || dy > my)) {
+            mp_split = 1;
+            printf("gta: split screen - the players are %ld,%ld px apart\n",
+                   dx, dy);
+            fflush(stdout);
+        } else if (mp_split && dx * 4 < mx * 3 && dy * 4 < my * 3) {
+            mp_split = 0;
+            printf("gta: one screen again - %ld,%ld px apart\n", dx, dy);
+            fflush(stdout);
+        }
+    } else if (mp_split) {
+        mp_split = 0;
+    }
+    if (mp_split) {
+        /* the simulation's camera is player 1's; player 2's view is the
+         * spawners' second one, so the city lives round both */
+        long bx, by;
+        mp_pos(1, &bx, &by);
+        gta_traffic_set_cam2(&traffic, 1, bx, by);
+        gta_peds_set_cam2(&peds, 1, bx, by);
+        mp_pos(0, &view.cam_x, &view.cam_y);
+        gta_arena_clamp_cam(&view.cam_x, &view.cam_y); /* MP-HOOK A */
+        return;
+    }
+    gta_traffic_set_cam2(&traffic, 0, 0, 0);
+    gta_peds_set_cam2(&peds, 0, 0, 0);
+    if (mp_count > 1) {
+        long x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        int k, any = 0;
+        for (k = 0; k < mp_count; k++) {
+            long qx, qy;
+            if (players[k].respawn > 0) continue;
+            mp_pos(k, &qx, &qy);
+            if (!any || qx < x0) x0 = qx;
+            if (!any || qx > x1) x1 = qx;
+            if (!any || qy < y0) y0 = qy;
+            if (!any || qy > y1) y1 = qy;
+            any = 1;
+        }
+        if (any) {
+            view.cam_x = x0 + ((x1 - x0) >> 1);
+            view.cam_y = y0 + ((y1 - y0) >> 1);
+        }
+    } else {
+        view.cam_x = player.x;
+        view.cam_y = player.y;
+    }
+    gta_arena_clamp_cam(&view.cam_x, &view.cam_y); /* MP-HOOK A */
+}
+
+/* THE LEASH (M3, one screen). The picture holds what the zoom shows, less
+ * a margin for the sprites; a tick that would take the player being
+ * simulated (P_, index k) farther from another living player than that,
+ * on either axis, is taken back - the same as a wall. A move that brings
+ * them closer is always allowed, so a respawn far away is not stuck. */
+static int mp_leash_out(int k, long px0, long py0)
+{
+    int j, z = zoom_eff() > 0 ? zoom_eff() : 32;
+    if (mp_count <= 2)
+        return 0;       /* two players split the screen instead */
+    long mx = ((long)render_w() * 32 / z) - 2 * MP_LEASH_MARGIN_X;
+    long my = ((long)render_h() * 32 / z) - 2 * MP_LEASH_MARGIN_Y;
+    long px, py;
+    mp_pos(k, &px, &py);
+    for (j = 0; j < mp_count; j++) {
+        long jx, jy, a0, a1;
+        if (j == k || players[j].respawn > 0) continue;
+        mp_pos(j, &jx, &jy);
+        a1 = (px - jx) >> 16; if (a1 < 0) a1 = -a1;
+        a0 = (px0 - jx) >> 16; if (a0 < 0) a0 = -a0;
+        if (a1 > mx && a1 > a0) return 1;
+        a1 = (py - jy) >> 16; if (a1 < 0) a1 = -a1;
+        a0 = (py0 - jy) >> 16; if (a0 < 0) a0 = -a0;
+        if (a1 > my && a1 > a0) return 1;
+    }
+    return 0;
+}
+
+/* THE MATCH (MULTIPLAYER_PLAN.md M4). Started by the test command
+ * `match <mode> <limit> <seconds>` (the menu comes in M9): mode 1 is
+ * DEATHMATCH (first to `limit` kills), 2 POINTS (first to `limit` points of
+ * the ordinary score - peds, cars, GOURANGA - each player his own). When
+ * the clock runs out the most wins; a draw is a draw. */
+#define MP_MODE_DEATHMATCH 1
+#define MP_MODE_POINTS     2
+static struct {
+    int  on, mode, over, winner;
+    long limit, ticks_left, over_ticks, secs;
+} match;
+
+static long mp_match_value(int k)
+{
+    return match.mode == MP_MODE_POINTS ? players[k].score.score
+                                        : (long)players[k].frags;
+}
+
+/* PUT PLAYER k AT A START: the arena's start farthest from every other
+ * living player (the plan's respawn rule), or where he is when there is no
+ * arena. On foot, facing the start's way. */
+/* THE RESPAWN DRAW: its own generator, seeded at the match's start from the
+ * simulation tick, so a draw depends on nothing but the tick and the
+ * players' moves - two machines in a network game draw the same start. */
+static unsigned long mp_rng = 1;
+static long g_sim_ticks;    /* main()'s sim_ticks, for the seed */
+
+static int mp_rand(int n)
+{
+    mp_rng = mp_rng * 1103515245UL + 12345UL;
+    return (int)((mp_rng >> 16) % (unsigned long)n);
+}
+
+static void mp_place(int k)
+{
+    const gta_arena *ar = gta_arena_current();
+    int s, best = -1, n_far = 0, far_[GTA_ARENA_MAX_STARTS];
+    long best_d = -1, d_[GTA_ARENA_MAX_STARTS];
+    if (!ar || ar->n_starts <= 0)
+        return;
+    for (s = 0; s < ar->n_starts && s < GTA_ARENA_MAX_STARTS; s++) {
+        long sx = ((long)ar->start_x[s] * 32 + 16), sy = ((long)ar->start_y[s] * 32 + 16);
+        long dmin = 0x7fffffffL;
+        int j;
+        for (j = 0; j < mp_count; j++) {
+            long jx, jy, dx, dy, d;
+            if (j == k || players[j].respawn > 0) continue;
+            mp_pos(j, &jx, &jy);
+            dx = (jx >> 16) - sx; dy = (jy >> 16) - sy;
+            if (dx < 0) dx = -dx;
+            if (dy < 0) dy = -dy;
+            d = dx > dy ? dx : dy;
+            if (d < dmin) dmin = d;
+        }
+        d_[s] = dmin;               /* alone: every start equally far */
+        if (dmin > best_d) best_d = dmin;
+    }
+    /* A DRAW AMONG THE FARTHEST: the (up to) three starts farthest from
+     * every living opponent, of those only the ones at least two thirds as
+     * far as the farthest - so the place changes from one death to the next
+     * but never puts him beside the man who just shot him. */
+    for (;;) {
+        int pick = -1;
+        for (s = 0; s < ar->n_starts && s < GTA_ARENA_MAX_STARTS; s++) {
+            int t, used = 0;
+            for (t = 0; t < n_far; t++)
+                if (far_[t] == s) used = 1;
+            if (used || d_[s] * 3 < best_d * 2) continue;
+            if (pick < 0 || d_[s] > d_[pick]) pick = s;
+        }
+        if (pick < 0 || n_far >= 3)
+            break;
+        far_[n_far++] = pick;
+    }
+    if (n_far == 0)
+        return;
+    best = far_[mp_rand(n_far)];
+    {
+        gta_mp_player *was = P_;
+        P_ = &players[k];
+        if (gta_player_init(&player, &map, &tiles, ar->start_x[best],
+                            ar->start_y[best]))
+            player.angle = ar->start_face[best] & 255;
+        in_car = 0;
+        P_ = was;
+    }
+    printf("gta: player %d placed at start %d (%d,%d), drawn from %d of the "
+           "farthest\n", k + 1, best, ar->start_x[best], ar->start_y[best],
+           n_far);
+}
+
+/* THE JOYSTICK IS PLAYER 2'S KEYS: each change of port 1 comes out as the
+ * press or release of the key it stands for (W A S D, F, E), one per call,
+ * so the joystick goes through exactly the gates the keyboard does - dead
+ * while an autodrive script runs, swallowed by the pause and the end
+ * screen - and the red button makes player 2 join like F. */
+static int joy_poll(AmigaGfxEvent *ev)
+{
+    static int last;
+    static const int key_[6] = { KEY_P2_UP, KEY_P2_DOWN, KEY_P2_LEFT,
+                                 KEY_P2_RIGHT, KEY_P2_FIRE, KEY_P2_ENTER };
+    int cur = amiga_joy_read(1), diff, b;
+    if (cur < 0)
+        cur = 0;                        /* unplugged: everything let go */
+    diff = cur ^ last;
+    if (!diff)
+        return 0;
+    for (b = 0; b < 6; b++)
+        if (diff & (1 << b))
+            break;
+    last ^= 1 << b;
+    memset(ev, 0, sizeof *ev);
+    ev->type = AMIGAGFX_EV_KEY;
+    ev->code = key_[b] | ((cur & (1 << b)) ? 0 : 0x80);
+    return 1;
+}
+
+/* PLAYER 2 JOINS, (dx,dy) px from player 1 - on foot even when player 1
+ * drives. The test command `p2spawn` and, in play, player 2's FIRE key (F)
+ * pressed while he is not in the game yet: the arcade's "press start". */
+static void mp_join(int dx, int dy)
+{
+    gta_mp_player *q_ = &players[1];
+    long x, y;
+    if (mp_count > 1)
+        return;
+    mp_pos(0, &x, &y);
+    gta_mp_player_init(q_);
+    q_->body = players[0].body;
+    q_->body.x = x + ((long)dx << 16);
+    q_->body.y = y + ((long)dy << 16);
+    q_->immune = GTA_MP_IMMUNE_TICKS;
+    mp_count = 2;
+    printf("gta: player 2 joins at (%ld,%ld) layer %d\n",
+           q_->body.x >> 16, q_->body.y >> 16, q_->body.layer);
+    fflush(stdout);
+    gta_mphud_message(&gta_mphud_state, "P2 JOINS", 1, 100);
+}
+
+static void mp_match_start(int mode, long limit, long secs);
+
+/* THE TITLE'S MULTIPLAYER CHOICE, applied once at the first tick of the
+ * level: the arena (and player 1 at its start), player 2, the screen split,
+ * the match. Free roam is two players in the city with no rules. */
+static int mp_boot;
+
+static void mp_boot_apply(void)
+{
+    int sx, sy, sf;
+    printf("gta: multiplayer from the title - mode %d, arena %s\n", g_mp.mode,
+           g_mp.arena[0] ? g_mp.arena : "(the whole city)");
+    if (g_mp.arena[0]
+        && gta_arena_start(GTA_DIR "GTADATA/arenas.ini", g_mp.arena, &nav,
+                           &pickups, &traffic, &peds, &sx, &sy, &sf)) {
+        if (gta_player_init(&player, &map, &tiles, sx, sy))
+            player.angle = sf & 255;
+        in_car = 0;
+    }
+    mp_join(24, 0);
+    mp_split_dir = g_mp.split_dir;
+    if (g_mp.mode == 1 || g_mp.mode == 2)
+        mp_match_start(g_mp.mode,
+                       g_mp.mode == 1 ? mp_limit_kills[g_mp.limit_i]
+                                      : mp_limit_points[g_mp.limit_i],
+                       (long)mp_time_min[g_mp.time_i] * 60);
+    fflush(stdout);
+}
+
+static void mp_match_start(int mode, long limit, long secs)
+{
+    int k;
+    match.on = 1;
+    match.mode = mode;
+    match.limit = limit;
+    match.secs = secs;
+    match.ticks_left = secs > 0 ? secs * 50 : -1;
+    match.over = 0;
+    match.winner = -1;
+    mp_rng = 0x5eedUL + (unsigned long)g_sim_ticks * 2654435761UL;
+    /* a match has no jobs: the script stops and its texts go */
+    brief_ticks = 0;
+    pager_ticks = 0;
+    for (k = 0; k < mp_count; k++) {
+        players[k].frags = players[k].deaths = 0;
+        players[k].score.score = 0;
+        players[k].respawn = 0;
+        players[k].immune = GTA_MP_IMMUNE_TICKS;
+    }
+    for (k = 0; k < mp_count; k++) {
+        /* everybody starts level: the pistol and its rounds, no armour */
+        gta_mp_player *was = P_;
+        P_ = &players[k];
+        weapon = GTA_WEAPON_PISTOL;
+        ammo[GTA_WEAPON_PISTOL] = GTA_AMMO_PISTOL;
+        player_armour = 0;
+        player_health = 100;
+        P_ = was;
+        mp_place(k);
+    }
+    printf("gta: match - %s to %ld, %ld s, %d players\n",
+           mode == MP_MODE_POINTS ? "points" : "deathmatch", limit, secs,
+           mp_count);
+    fflush(stdout);
+    gta_mphud_message(&gta_mphud_state, "GO!", -1, 100);
+}
+
+/* Once a tick while a match runs: the clock, the limit, the winner. */
+static void mp_match_tick(void)
+{
+    int k, lead = -1, tie = 0;
+    long best = -1;
+    char m_[GTA_MPHUD_MSG];
+    if (!match.on || match.over)
+        return;
+    for (k = 0; k < mp_count; k++) {
+        long v = mp_match_value(k);
+        if (v > best) { best = v; lead = k; tie = 0; }
+        else if (v == best) tie = 1;
+    }
+    if (match.ticks_left > 0)
+        match.ticks_left--;
+    if (!(best >= match.limit || match.ticks_left == 0))
+        return;
+    match.over = 1;
+    match.winner = tie ? -1 : lead;
+    if (match.winner >= 0)
+        snprintf(m_, sizeof m_, "P%d WINS - RETURN AGAIN", match.winner + 1);
+    else
+        snprintf(m_, sizeof m_, "DRAW - RETURN AGAIN");
+    gta_mphud_message(&gta_mphud_state, m_,
+                      match.winner >= 0 ? match.winner % GTA_MPHUD_COLOURS : -1,
+                      0x7fff);
+    printf("gta: match over - %s;", m_);
+    for (k = 0; k < mp_count; k++)
+        printf(" P%d frags %d deaths %d points %ld", k + 1, players[k].frags,
+               players[k].deaths, players[k].score.score);
+    printf("\n");
+    fflush(stdout);
+}
+
+/* PLAYER k COMES BACK (M3): where he fell for now - the arena's farthest
+ * start once there are arenas - on foot, health 100, the pistol, and two
+ * seconds nobody can hurt him. Score, kills and deaths are kept. */
+static void mp_respawn(int k)
+{
+    gta_mp_player *q = &players[k];
+    gta_player body = q->body;
+    gta_score sc = q->score;
+    int frags = q->frags, deaths = q->deaths;
+    gta_mp_player_init(q);
+    q->body = body;
+    q->score = sc;
+    q->frags = frags;
+    q->deaths = deaths;
+    q->immune = GTA_MP_IMMUNE_TICKS;
+    mp_place(k);
+    printf("gta: player %d is back at (%ld,%ld)\n", k + 1,
+           q->body.x >> 16, q->body.y >> 16);
+    fflush(stdout);
+}
+
+/* THE MULTIPLAYER HUD (gta_mphud.c) is data in only: this is where it is
+ * told about the players, once a tick. The `mphud` test fixture keeps it. */
+static void mp_hud_feed(void)
+{
+    gta_mphud *h = &gta_mphud_state;
+    int k;
+    if (h->fx_on)
+        return;
+    h->on = mp_count > 1;
+    h->self = 0;
+    h->clock_secs = match.on && match.ticks_left >= 0
+                  ? (match.ticks_left + 49) / 50 : -1;
+    for (k = 0; k < GTA_MPHUD_MAX; k++) {
+        h->p[k].active = k < mp_count && players[k].respawn == 0;
+        if (h->p[k].active)
+            mp_pos(k, &h->p[k].x, &h->p[k].y);
+        h->p[k].colour = k % GTA_MPHUD_COLOURS;
+        h->p[k].score = k < mp_count ? mp_match_value(k) : 0;
+    }
+}
+
+/* WHAT HIT THE PLAYERS THIS TICK, when there is more than one. Single
+ * player keeps its own path (the card, the hospital, the lives); here a
+ * player who dies is out for GTA_MP_RESPAWN_TICKS and the one whose shot
+ * or blast hurt him last gets the kill. Each player is also told to the
+ * weapons as a target for the next tick. */
+static void mp_damage_tick(void)
+{
+    int k;
+    for (k = 0; k < mp_count; k++) {
+        int hb, hc, bl, bu, by, n, hp;
+        P_ = &players[k];
+        if (P_->respawn > 0) {
+            gta_weapons_set_target(&weapons, k, 0, 0, 0, 0, 0, 0, 0);
+            if (--P_->respawn == 0)
+                mp_respawn(k);
+            continue;
+        }
+        gta_weapons_set_target(&weapons, k, 1,
+                               in_car ? veh.ox : player.x,
+                               in_car ? veh.oy : player.y,
+                               player.layer, in_car,
+                               veh.len / 2, veh.wid / 2);
+        gta_weapons_target_damage(&weapons, k, &hb, &hc, &bl, &bu, &by);
+        hp = gta_weapons_target_hp(&weapons, k);
+        if (P_->immune > 0 || match.over) {
+            if (P_->immune > 0) P_->immune--;
+            continue;
+        }
+        /* each round: a point of armour, or its share of the damage the
+         * table gives its weapon (gta_weapons_mp_damage) */
+        for (n = 0; n < hb; n++) {
+            if (player_armour > 0) player_armour--;
+            else player_health -= hb > 0 ? hp / hb : GTA_MP_DMG_BULLET;
+        }
+        if (hc > 0 && in_car)
+            for (n = 0; n < hc && veh.damage < GTA_CAR_WRECKED; n++)
+                veh.damage += gta_weapons_bullet_damage(
+                    &tiles.cars[veh.model], veh.damage);
+        if (bl > 0) player_health = 0;
+        if (bu > 0 && player_burning < 100) player_burning = 100;
+        if (player_burning > 0) { player_burning--; player_health--; }
+        if (hb || hc || bl)
+            printf("gta: player %d hit - bullets %d, on the car %d, blast %d,"
+                   " by %d; health %d armour %d\n", k + 1, hb, hc, bl,
+                   by + 1, player_health, player_armour);
+        if (player_health <= 0) {
+            P_->deaths++;
+            if (by >= 0 && by != k && by < mp_count)
+                players[by].frags++;
+            if (!in_car && !player_burning)
+                gta_marks_pool(&marks, player.x, player.y, player.layer);
+            {
+                char m_[GTA_MPHUD_MSG];
+                if (by >= 0 && by != k)
+                    snprintf(m_, sizeof m_, "P%d KILLED P%d", by + 1, k + 1);
+                else
+                    snprintf(m_, sizeof m_, "P%d IS WASTED", k + 1);
+                gta_mphud_message(&gta_mphud_state, m_,
+                                  by >= 0 ? by % GTA_MPHUD_COLOURS : -1, 150);
+            }
+            if (by >= 0 && by != k)
+                printf("gta: player %d WASTED by player %d - frags", k + 1,
+                       by + 1);
+            else
+                printf("gta: player %d WASTED by the street (no player's "
+                       "shot) - frags", k + 1);
+            for (n = 0; n < mp_count; n++)
+                printf(" %d", players[n].frags);
+            printf("\n");
+            fflush(stdout);
+            player_health = 0;
+            player_burning = 0;
+            in_car = 0;
+            P_->respawn = GTA_MP_RESPAWN_TICKS;
+            gta_weapons_set_target(&weapons, k, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    P_ = &players[0];
+    mp_match_tick();
+    mp_hud_feed();
+}
+
 int main(void)
 {
     unsigned char *chunky;
     int pitch;
     AmigaGfxEvent ev;
     int running = 1;
-    int walk_mode = 1;
     /* IN A CAR - Phase 5 item 3b. While in_car the arrows drive the
      * vehicle physics (gta_vehphys), the player sprite is hidden, SPACE is
      * the handbrake instead of the frame dump, and RETURN steps out. */
-    int in_car = 0;
-    int enter_req = 0;
     /* GETTING IN AND OUT IS A STATE, not an instant. 0 = neither, 1 = getting
      * in, 2 = getting out; the rest is what has to survive the animation. */
-    int enter_anim = 0, enter_step = 0, enter_tick = 0;
-    int enter_cop = 0;              /* the car being entered is a cop car */
     long cops_killed_seen = 0;
-    int enter_model = 0, enter_face = 0, enter_remap = -1, enter_damage = 0;
     /* A BIKE IS MOUNTED, NOT ENTERED: four frames, no door, and the rider
      * stays visible on top. Decided once from the vehicle class when the
      * animation starts, so the per-tick code does not re-read the table. */
-    int enter_bike = 0;
     long ram_cop_seen = 0;      /* police cars rammed, already accounted for */
     /* THE VAULT (LEFTOFF.md, the vault).
      *
@@ -5900,14 +6796,8 @@ int main(void)
      * door point while enter_dx/dy hold the point on the flank he runs at. */
     /* THE DRIVER TO BE DRAGGED OUT - remembered at RETURN, pulled when the
      * door is open, as the original's jacker state 0x1c does. */
-    int  enter_driver = 0;
-    int  vault = 0, vault_pending = 0, vault_step = 0, vault_tick = 0;
-    int  vault_head = 0, vault_hold = 0;
-    long vault_dx = 0, vault_dy = 0;
     /* And state 0x92: under a vehicle too tall to vault, sliding a pixel
      * every state while a car is still over him. */
-    int  slide = 0, slide_tick = 0;
-    int  jump_req = 0;
     /* THE WEAPONS - Phase 5 item 5(a). The fire key is a LATCH (held down)
      * and the cooldown meters the rate, as in the original; `weapon` 0 is
      * the fists, 1 the pistol; `ammo` per weapon. The pistol with a crate's
@@ -5917,30 +6807,20 @@ int main(void)
     /* Ticks the player's car was stopped short of another car by the
      * bisection rather than being pushed out of it afterwards. */
     long veh_contact_stops = 0;
-    int  fire_held = 0, fire_cool = 0;
-    int  weapon = GTA_WEAPON_PISTOL;
     /* THE START LOADOUT IS ALL FIVE, WITH A CRATE'S WORTH OF EACH, and that
      * is temporary: the original starts you with fists and leaves the guns
      * in crates around the city. Until the crates exist there would be no
      * way to reach the other four at all. `ammo_sub` is the five rounds a
      * machine gun or a flamethrower gets out of one unit. */
-    int  ammo[GTA_WEAPON_COUNT] = { 0, GTA_AMMO_PISTOL, GTA_AMMO_MG,
-                                    GTA_AMMO_ROCKET, GTA_AMMO_FLAME };
     /* WHICH SOUND EACH WEAPON MAKES, indexed like `ammo` above: 0 is the
      * fist and has none. */
     static const int weapon_snd[GTA_WEAPON_COUNT] = {
         -1, GTA_SND_PISTOL, GTA_SND_MACHINEGUN, GTA_SND_ROCKET, GTA_SND_FLAME
     };
-    int  ammo_sub[GTA_WEAPON_COUNT] = { 0, 0, GTA_AMMO_PER_UNIT, 0,
-                                        GTA_AMMO_PER_UNIT };
     /* INFINITE AMMUNITION, the original's `+0x192` timer and the weapon it
      * saved. A crate of 100 or more does not give you rounds - it makes the
      * weapon endless for (amount - 100) ticks and hands back what you were
      * carrying afterwards. `inf_w` is 0 when none is running. */
-    int  inf_w = 0, inf_ticks = 0, inf_save_w = 0;
-    int  inf_save_ammo[GTA_WEAPON_COUNT];
-    int  punch_left = 0;
-    long enter_cx = 0, enter_cy = 0;
     /* THE THREE POINTS THE ANIMATION MOVES BETWEEN.
      *
      * He starts where he is standing, walks to the door handle, and ends in
@@ -5948,14 +6828,9 @@ int main(void)
      * RETURN tick and teleported again into the seat forty ticks later - two
      * camera jumps of up to a block and a half, with him standing motionless
      * in the road in between. The filmstrip is out/before_enter_sheet.png. */
-    long enter_x0 = 0, enter_y0 = 0;    /* where he was standing */
-    long enter_dx = 0, enter_dy = 0;    /* the door handle */
-    int  enter_a0 = 0;                  /* the way he was facing */
     /* THE DOOR'S OWN CLOCK, or -1 when it is shut and staying shut. It runs
      * independently of the ten-step sequence because the door is a property
      * of the CAR, not of the man - see door_delta(). */
-    int  door_tick = -1;
-    int  busted_now = 0;
     /* THE APPROACH IS ITS OWN PHASE, before the ten-step sequence.
      *
      * All ten frames of gta_ped_enter_seq happen AT the car - 26 is reaching
@@ -5965,10 +6840,7 @@ int main(void)
      * pose. He walks first, on the ordinary walk cycle, and the sequence then
      * plays where it belongs. Length comes from the distance at walking pace,
      * so a car right next to him has almost no approach at all. */
-    int  enter_walk_len = 0, enter_walk_t = 0;
-    int handbrake = 0;
     int veh_slide_ticks = 0;    /* how much of the last report the car slid */
-    gta_veh veh;
     int backend = GTA_DEFAULT_BACKEND;
     int up = 0, down = 0, left = 0, right = 0, fast = 0;
     unsigned long sim_accum = 0, sim_last = 0, frame_t0 = 0;
@@ -5977,6 +6849,13 @@ int main(void)
     int zoom_in = 0, zoom_out = 0, last_zoom = 0;
     int frames = 0;
     unsigned long t0, t1;
+
+    {
+        int k_;
+        for (k_ = 0; k_ < GTA_MP_MAX; k_++)
+            gta_mp_player_init(&players[k_]);
+        P_ = &players[0];
+    }
 
     /* FROM THE WORKBENCH ICON the game does not play itself: it runs the
      * drawer's `run` script and waits, so that a level change (code 5) is
@@ -6011,6 +6890,12 @@ int main(void)
             remove(LEVEL_FILE);
         }
         if (g_level < 0 || g_level >= GTA_LEVELS) g_level = 0;
+        if (g_level != 0 && !level_ready(g_level) && level_ready(0)) {
+            printf("gta: %s - its files are not in GTADATA, Liberty City"
+                   " instead\n", levels[g_level].name);
+            g_level = 0;
+            g_level_direct = 0;
+        }
         snprintf(tiles_path, sizeof tiles_path, GTA_DIR "GTADATA/%s",
                  levels[g_level].til);
         snprintf(map_path, sizeof map_path, GTA_DIR "GTADATA/%s",
@@ -6193,6 +7078,7 @@ int main(void)
                 else if (strcmp(word, "cruise") == 0) opt_cruise = (int)val;
                 else if (strcmp(word, "driveprof") == 0) opt_driveprof = (int)val;
                 else if (strcmp(word, "catchup") == 0) opt_catchup = (int)val;
+                else if (strcmp(word, "hash") == 0) gta_hash_every = (int)val; /* MP-HOOK D */
                 else if (strcmp(word, "benchframes") == 0) opt_benchf = (int)val;
                 else if (strcmp(word, "width") == 0)   opt_width   = (int)val;
                 else if (strcmp(word, "camh") == 0)    opt_camh    = (int)val;
@@ -6468,14 +7354,14 @@ int main(void)
         gta_weapons_init(&weapons, &tiles);
         gta_marks_init(&marks, &tiles);
         gta_weapons_set_pickups(&weapons, &pickups);
-        gta_score_init(&score);
+        gta_score_init(&P_->score);
         gta_score_set_city(map.style_number);    /* the city's wanted thresholds */
         /* THE CHEATS at the level start (the original's routine, the research notes) */
         if (g_cheats) {
-            if (g_cheats & GTA_CHEAT_NOCOPS) score.no_police = 1;
+            if (g_cheats & GTA_CHEAT_NOCOPS) P_->score.no_police = 1;
             if (g_cheats & GTA_CHEAT_LIVES)  player_lives = 255;
-            if (g_cheats & GTA_CHEAT_MULT)   score.multiplier = 10;
-            if (g_cheats & GTA_CHEAT_SCORE)  score.score = 999999999L;
+            if (g_cheats & GTA_CHEAT_MULT)   P_->score.multiplier = 10;
+            if (g_cheats & GTA_CHEAT_SCORE)  P_->score.score = 999999999L;
             if (g_cheats & GTA_CHEAT_ARMS) {
                 int k_;
                 for (k_ = 1; k_ < 5 && k_ < GTA_WEAPON_COUNT; k_++) ammo[k_] = 99;
@@ -6541,6 +7427,9 @@ int main(void)
             fclose(sf);
             scripted = 1;
         }
+        g_scripted = scripted;
+        if (!scripted)
+            mp_cfg_load();
         if (scripted && !menu_script[0]) {
             log_line("gta: front end skipped - a script is driving");
         } else if (g_level_direct && !menu_script[0]) {
@@ -6548,6 +7437,7 @@ int main(void)
         } else if (front_menu(chunky, pitch)) {
             log_line("gta: front end - quit");
             gta_front_free(&front);
+            amiga_joy_close();
             amigagfx_close();
             /* AND THE AUDIO, which is open by now.
              *
@@ -6564,6 +7454,12 @@ int main(void)
             return g_reload ? 5 : 0;
         }
     }
+
+    /* THE TITLE'S MULTIPLAYER CHOICE goes into effect at the first tick -
+     * chosen on the page now, or in mp.cfg after the restart into the
+     * arena's city. A script never gets it unless it drove the menu itself
+     * (`menukeys`). */
+    mp_boot = g_mp.on && (!g_scripted || menu_script[0]);
 
     /* SELF-TEST OF THE F3 PATH, once, before anything depends on it.
      *
@@ -7031,9 +7927,40 @@ int main(void)
         FILE *adf = fopen(GTA_DIR "autodrive.txt", "r");
         if (adf) {
             char ln[96];
-            while (adq_n < AUTODRIVE_MAX && fgets(ln, sizeof ln, adf)) {
+            while (fgets(ln, sizeof ln, adf)) {
                 int t, a, b, c, d;
-                if (sscanf(ln, "wait %d", &t) == 1) {
+                adq_qk = 0;
+                if (strncmp(ln, "p2 ", 3) == 0) {
+                    adq_qk = 1;
+                    memmove(ln, ln + 3, strlen(ln + 3) + 1);
+                }
+                if (adq_n >= AUTODRIVE_MAX) {
+                    adq_qk = 0;
+                    continue;
+                }
+                if (sscanf(ln, "mpkill %d", &a) == 1) {
+                    /* TEST FIXTURE: player a's health to 0 - he dies at the
+                     * next damage tick, to watch the respawn draw */
+                    adq[adq_n].op = 47; adq[adq_n].t = 1;
+                    adq[adq_n].thr = a; adq_n++;
+                } else if (sscanf(ln, "shirt %d %d", &a, &b) == 2) {
+                    /* TEST FIXTURE: player a's shirt is remap b, now */
+                    adq[adq_n].op = 46; adq[adq_n].t = 1;
+                    adq[adq_n].thr = a; adq[adq_n].brk = b; adq_n++;
+                } else if (sscanf(ln, "splitdir %d", &a) == 1) {
+                    /* TEST FIXTURE: V's choice, 0 side by side, 1 above */
+                    adq[adq_n].op = 45; adq[adq_n].t = 1;
+                    adq[adq_n].thr = a; adq_n++;
+                } else if (sscanf(ln, "match %d %d %d", &a, &b, &c) == 3) {
+                    /* TEST FIXTURE until the menu (M9): start a match */
+                    adq[adq_n].op = 44; adq[adq_n].t = 1;
+                    adq[adq_n].thr = a; adq[adq_n].brk = b;
+                    adq[adq_n].st = c; adq_n++;
+                } else if (sscanf(ln, "p2spawn %d %d", &a, &b) == 2) {
+                    /* TEST FIXTURE: player 2 joins (dx, dy) px from player 1 */
+                    adq[adq_n].op = 43; adq[adq_n].t = 1;
+                    adq[adq_n].thr = a; adq[adq_n].brk = b; adq_n++;
+                } else if (sscanf(ln, "wait %d", &t) == 1) {
                     adq[adq_n].op = 0; adq[adq_n].t = t; adq_n++;
                 } else if (strncmp(ln, "enter", 5) == 0) {
                     adq[adq_n].op = 1; adq[adq_n].t = 1; adq_n++;
@@ -7152,6 +8079,8 @@ int main(void)
                      * pressed from a script. 0..5, smallest first. */
                     adq[adq_n].op = 18; adq[adq_n].t = 1;
                     adq[adq_n].thr = a; adq_n++;
+                } else if (sscanf(ln, "mphud %d", &a) == 1) { /* MP-HOOK E */
+                    adq[adq_n].op = 60; adq[adq_n].t = 1; adq[adq_n].thr = a; adq_n++; /* MP-HOOK E */
                 } else if (sscanf(ln, "board %d", &a) == 1) {
                     adq[adq_n].op = 32; adq[adq_n].t = 1;
                     adq[adq_n].thr = a; adq_n++;
@@ -7227,6 +8156,9 @@ int main(void)
                     /* ...and Y: the same way out, but with the reload code so
                      * the run script starts the game again in this emulator */
                     adq[adq_n].op = 24; adq[adq_n].t = 1; adq_n++;
+                } else if (adq_n + 2 < AUTODRIVE_MAX && gta_arena_cmd(ln, GTA_DIR, &nav, &pickups, &traffic, &peds, &a, &b, &c)) { /* MP-HOOK A */
+                    adq[adq_n].op = 17; adq[adq_n].t = 1; adq[adq_n].thr = a; adq[adq_n].brk = b; adq_n++; /* MP-HOOK A: goto the start */
+                    adq[adq_n].op = 6; adq[adq_n].t = 1; adq[adq_n].thr = c; adq_n++; /* MP-HOOK A: face */
                 } else if (strncmp(ln, "jump", 4) == 0) {
                     adq[adq_n].op = 7; adq[adq_n].t = 1; adq_n++;
                 } else if (strncmp(ln, "dump", 4) == 0) {
@@ -7234,6 +8166,14 @@ int main(void)
                 }
             }
             fclose(adf);
+            adq_qk = 1;
+            if (adq_n) {
+                adq_i = 0;
+                adq_left = adq[0].t;
+                printf("gta: autodrive script - player 2 has %d orders\n",
+                       adq_n);
+            }
+            adq_qk = 0;
             if (adq_n) {
                 adq_i = 0;
                 adq_left = adq[0].t;
@@ -7488,7 +8428,7 @@ int main(void)
 
         amiga_wd_tick();
         amiga_wd_set(AMIGA_WD_PHASE_INPUT);
-        while (amigagfx_poll(&ev)) {
+        while (amigagfx_poll(&ev) || joy_poll(&ev)) {
             if (ev.type == AMIGAGFX_EV_QUIT) {
                 running = 0;
             } else if (ev.type == AMIGAGFX_EV_KEY) {
@@ -7504,6 +8444,12 @@ int main(void)
                  * run has to be a scripted run. */
                 if (adq_i < adq_n && code != KEY_ESC)
                     continue;
+                /* A MATCH THAT IS OVER: RETURN plays it again, same rules */
+                if (match.on && match.over && code == KEY_RETURN) {
+                    if (!held)
+                        mp_match_start(match.mode, match.limit, match.secs);
+                    continue;
+                }
                 /* THE END SCREEN: RETURN plays on, ESC goes to the title */
                 if (g_endscreen) {
                     if (!held && (code == KEY_RETURN || code == KEY_ESC)) {
@@ -7723,12 +8669,55 @@ int main(void)
                      * release; holding it auto-fires at the cooldown. */
                     fire_held = held;
                     break;
+                case KEY_V:
+                    if (!held && mp_count > 1) {
+                        mp_split_dir = !mp_split_dir;
+                        printf("gta: split screen - %s\n", mp_split_dir
+                               ? "one above the other" : "side by side");
+                        fflush(stdout);
+                    }
+                    break;
                 case KEY_NUMSTAR:
                     if (!held && (g_cheats & GTA_CHEAT_KEYPAD)) {
                         int k_;
                         for (k_ = 1; k_ < 5 && k_ < GTA_WEAPON_COUNT; k_++)
                             ammo[k_] = 99;
                         printf("gta: cheat - keypad-*: weapons 99\n");
+                    }
+                    break;
+                case KEY_P2_UP: case KEY_P2_DOWN: case KEY_P2_LEFT:
+                case KEY_P2_RIGHT: case KEY_P2_FIRE: case KEY_P2_ENTER:
+                case KEY_P2_NEXT: case KEY_P2_JUMP:
+                    if (mp_count == 1 && code == KEY_P2_FIRE && !held
+                        && walk_mode) {
+                        mp_join(24, 0);         /* "press start" */
+                    } else if (mp_count > 1) {
+                        /* P_ at player 2 for the moment: the names below
+                         * are his */
+                        P_ = &players[1];
+                        switch (code) {
+                        case KEY_P2_UP:    P_->in_up = held;    break;
+                        case KEY_P2_DOWN:  P_->in_down = held;  break;
+                        case KEY_P2_LEFT:  P_->in_left = held;  break;
+                        case KEY_P2_RIGHT: P_->in_right = held; break;
+                        case KEY_P2_FIRE:  fire_held = held;    break;
+                        case KEY_P2_ENTER: if (!held) enter_req = 1; break;
+                        case KEY_P2_JUMP:
+                            if (in_car) handbrake = held;
+                            else if (!held) jump_req = 1;
+                            break;
+                        case KEY_P2_NEXT:
+                            if (!held) {
+                                int w_ = weapon, k_;
+                                for (k_ = 0; k_ < 5; k_++) {
+                                    w_ = (w_ + 1) % 5;
+                                    if (w_ == 0 || ammo[w_] > 0) break;
+                                }
+                                weapon = w_;
+                            }
+                            break;
+                        }
+                        P_ = &players[0];
                     }
                     break;
                 case KEY_X:
@@ -7833,6 +8822,7 @@ int main(void)
             while (sim_accum >= (unsigned long)SIM_US && ticks < opt_catchup &&
                    (ticks == 0 ||
                     (unsigned long)(amiga_uclock_us() - sim_t0) < SIM_BUDGET_US)) {
+                if (walk_mode) cam_follow(); /* MP-HOOK D: once a tick, not a frame */
                 /* THE MODEL CAR (225): back into his own car - unlocked,
                  * damageable, taken out of the fleet as RETURN would. */
 #define RC_BACK() do { \
@@ -7931,7 +8921,7 @@ int main(void)
                                            player.layer, in_car,
                                            veh.len / 2, veh.wid / 2);
                     gta_weapons_wreck_car(&weapons, &tiles.cars[wm], wx, wy,
-                                          wf, wl, &peds, &traffic, &score, 1);
+                                          wf, wl, &peds, &traffic, &P_->score, 1);
                     if (opt_traffic)
                         gta_traffic_leave_wreck(&traffic, wm, wx, wy, wf, wl,
                                                 wr);
@@ -7952,11 +8942,48 @@ int main(void)
                     fire_held = 0;
                     enter_req = 0;
                 }
-                /* The autodrive queue stands in for the keyboard. */
+                /* The autodrive queue stands in for the keyboard - one queue
+                 * per player, each run with P_ at its player and the arrows'
+                 * state in his in_* fields, as the players' loop does. */
+                {
+                int qk_, kb_[5];
+                for (qk_ = 0; qk_ < 2; qk_++) {
+                adq_qk = qk_;
+                P_ = &players[qk_];
+                if (qk_ > 0) {
+                    if (mp_count < 2 || adq_i >= adq_n)
+                        continue;
+                    kb_[0] = up; kb_[1] = down; kb_[2] = left;
+                    kb_[3] = right; kb_[4] = fast;
+                    up = P_->in_up; down = P_->in_down; left = P_->in_left;
+                    right = P_->in_right; fast = P_->in_fast;
+                }
                 if (adq_i < adq_n) {
                     switch (adq[adq_i].op) {
                     case 0: up = down = left = right = 0; handbrake = 0;
                             fire_held = 0; break;
+                    case 47:
+                        if (adq[adq_i].thr >= 1 && adq[adq_i].thr <= mp_count)
+                            players[adq[adq_i].thr - 1].health = 0;
+                        break;
+                    case 46:
+                        if (adq[adq_i].thr >= 1 && adq[adq_i].thr <= GTA_MP_MAX)
+                            mp_shirt[adq[adq_i].thr - 1] = adq[adq_i].brk;
+                        printf("gta: player %d's shirt is remap %d\n",
+                               adq[adq_i].thr, adq[adq_i].brk);
+                        break;
+                    case 45:
+                        mp_split_dir = adq[adq_i].thr ? 1 : 0;
+                        printf("gta: split screen - %s\n", mp_split_dir
+                               ? "one above the other" : "side by side");
+                        break;
+                    case 44:
+                        mp_match_start(adq[adq_i].thr, adq[adq_i].brk,
+                                       adq[adq_i].st);
+                        break;
+                    case 43:
+                        mp_join(adq[adq_i].thr, adq[adq_i].brk);
+                        break;
                     case 1: enter_req = 1; break;
                     case 9: fire_held = 1; break;
                     case 12:
@@ -8260,9 +9287,9 @@ int main(void)
                         break;
                     }
                     case 21:
-                        score.score += adq[adq_i].thr;
+                        P_->score.score += adq[adq_i].thr;
                         printf("gta: autodrive - score +%d, now %ld\n",
-                               adq[adq_i].thr, score.score);
+                               adq[adq_i].thr, P_->score.score);
                         fflush(stdout);
                         break;
                     case 20:
@@ -8271,6 +9298,7 @@ int main(void)
                                gta_script_debug_start(&script, adq[adq_i].thr));
                         fflush(stdout);
                         break;
+                    case 60: gta_mphud_fixture(&gta_mphud_state, adq[adq_i].thr, in_car ? veh.ox : player.x, in_car ? veh.oy : player.y); break; /* MP-HOOK E */
                     case 18:
                         if (adq[adq_i].thr >= 0
                             && adq[adq_i].thr < VIEW_MODES) {
@@ -8333,11 +9361,64 @@ int main(void)
                         if (adq_i >= adq_n) {
                             up = down = left = right = 0; handbrake = 0;
                             fire_held = 0;
-                            printf("gta: autodrive done\n");
+                            if (adq_qk)
+                                printf("gta: autodrive p2 finished at "
+                                       "(%ld,%ld) layer %d, weapon %d ammo "
+                                       "%d, leashed %ld\n", player.x >> 16,
+                                       player.y >> 16, player.layer, weapon,
+                                       ammo[weapon], P_->leashed);
+                            else {
+                                if (mp_count > 1) {
+                                    long ax_, ay_, bx_, by_;
+                                    mp_pos(0, &ax_, &ay_);
+                                    mp_pos(1, &bx_, &by_);
+                                    printf("gta: players at (%ld,%ld) and "
+                                           "(%ld,%ld), %s\n", ax_ >> 16,
+                                           ay_ >> 16, bx_ >> 16, by_ >> 16,
+                                           mp_split ? "split" : "one screen");
+                                }
+                                printf("gta: autodrive done\n");
+                            }
                             fflush(stdout);
                         }
                     }
                 }
+                if (qk_ > 0) {
+                    P_->in_up = up; P_->in_down = down; P_->in_left = left;
+                    P_->in_right = right; P_->in_fast = fast;
+                    up = kb_[0]; down = kb_[1]; left = kb_[2];
+                    right = kb_[3]; fast = kb_[4];
+                }
+                }   /* the queues */
+                adq_qk = 0;
+                P_ = &players[0];
+                }
+                /* Counted in the original's game frames - see the fire latch
+                 * below. Once a tick for the whole world, so it stands before
+                 * the players' loop. */
+                gta_weapons_frame(&weapons);
+                /* EVERY PLAYER'S TICK (MULTIPLAYER_PLAN.md M3). The block
+                 * below, down to the fire latch, is one player's: P_ is
+                 * pointed at each in turn and the arrows' state travels in
+                 * his in_* fields, so player 0 runs exactly the code he
+                 * always ran. */
+                players[0].in_up = up; players[0].in_down = down;
+                players[0].in_left = left; players[0].in_right = right;
+                players[0].in_fast = fast;
+                {
+                int mp_i_;
+                for (mp_i_ = 0; mp_i_ < mp_count; mp_i_++) {
+                P_ = &players[mp_i_];
+                if (P_->respawn > 0 || match.over)
+                    continue;           /* dead, waiting to come back - or
+                                         * the match is over */
+                P_->lp_x = player.x; P_->lp_y = player.y;
+                P_->lv_x = veh.x; P_->lv_y = veh.y;
+                P_->lv_ox = veh.ox; P_->lv_oy = veh.oy;
+                P_->l_car = in_car;
+                up = P_->in_up; down = P_->in_down;
+                left = P_->in_left; right = P_->in_right;
+                fast = P_->in_fast;
                 /* The door runs on its own clock and keeps running after the
                  * player is seated, so it can finish swinging shut. */
                 if (door_tick >= 0 && ++door_tick > 50)
@@ -8778,8 +9859,8 @@ int main(void)
                                           player.layer, -1)) {
                             /* Taking a car OFF SOMEBODY scores; a parked one is
                              * worth nothing, in the original as here. */
-                            long a = gta_score_event(&score, GTA_SCORE_TYPE_CAR, 0);
-                            gta_score_crime(&score, GTA_CRIME_CARJACK);
+                            long a = gta_score_event(&P_->score, GTA_SCORE_TYPE_CAR, 0);
+                            gta_score_crime(&P_->score, GTA_CRIME_CARJACK);
                             if (enter_cop) {
                                 /* A POLICE CAR TAKEN: its driver is a cop
                                  * and comes after him on foot. It is a
@@ -8795,8 +9876,8 @@ int main(void)
                                        " car; its cop is on foot\n");
                             }
                             printf("gta: dragged the driver out - %ld points"
-                                   " (score %ld, heat %d)\n", a, score.score,
-                                   score.heat);
+                                   " (score %ld, heat %d)\n", a, P_->score.score,
+                                   P_->score.heat);
                         } else {
                             printf("gta: driver lost - ped pool full\n");
                         }
@@ -8828,15 +9909,15 @@ int main(void)
                      * throughout and its ped animation actually plays - ours
                      * did neither. */
                     if (enter_anim == 1) {
-                        int slide = (steps - 2) * per;
-                        if (t <= slide) {
+                        int slide_at = (steps - 2) * per;
+                        if (t <= slide_at) {
                             player.x = enter_dx;
                             player.y = enter_dy;
                         } else {
                             player.x = lerp_fp(enter_dx, enter_cx,
-                                               t - slide, total - slide);
+                                               t - slide_at, total - slide_at);
                             player.y = lerp_fp(enter_dy, enter_cy,
-                                               t - slide, total - slide);
+                                               t - slide_at, total - slide_at);
                         }
                         player.angle = enter_face;
                     } else if (enter_bike) {
@@ -9385,7 +10466,7 @@ int main(void)
                          * cost bodywork - see gta_traffic_ram(). */
                         if (traffic.stat_ram_cop != ram_cop_seen) {
                             ram_cop_seen = traffic.stat_ram_cop;
-                            gta_score_force_level(&score, 1);
+                            gta_score_force_level(&P_->score, 1);
                         }
                         /* THE SPEED IT HIT AT, taken before the response
                          * below takes it away - the heat and the impact's
@@ -9410,7 +10491,7 @@ int main(void)
                             if (avx >= 5L * 32768L || avy >= 5L * 32768L) {
                                 int k;
                                 for (k = 0; k < nhit; k++)
-                                    gta_score_crime(&score, GTA_CRIME_SHUNT);
+                                    gta_score_crime(&P_->score, GTA_CRIME_SHUNT);
                                 /* THE IMPACT - see GTA_SND_IMPACT_*: graded by
                                  * the speed, once a contact (gta_traffic_ram
                                  * latches). The original compares car+0x1c,
@@ -9497,7 +10578,7 @@ int main(void)
                         long x_, y_;
                         if (fire_held && !train_fire_prev) {
                             if (gta_trains_hijack(&trains, t_)) {
-                                gta_score_crime(&score, GTA_CRIME_HIJACK);
+                                gta_score_crime(&P_->score, GTA_CRIME_HIJACK);
                                 printf("gta: train %d hijacked\n", t_);
                             } else
                                 printf("gta: train %d handed back\n", t_);
@@ -9602,7 +10683,6 @@ int main(void)
                 /* ...counted in the original's game frames, not ticks:
                  * see gta_weapons_frame. The punch is converted already
                  * (GTA_PUNCH_TICKS) and keeps the tick. */
-                gta_weapons_frame(&weapons);
                 if (fire_cool > 0 && weapons.gf)
                     fire_cool--;
                 if (punch_left > 0) {
@@ -9630,7 +10710,7 @@ int main(void)
                                              player.y, player.layer,
                                              player.angle,
                                              player.anim == GTA_ANIM_RUN,
-                                             -1)) {
+                                             (int)(-1 - (P_ - players)))) {
                             fire_cool = gta_weapons_cooldown(weapon);
                             /* THE SHOT. One sound per weapon, the original's
                              * own ids (WEAPONS.md's summary table). The
@@ -9665,6 +10745,29 @@ int main(void)
                         }
                     }
                 }
+                if (mp_count > 1 && in_car == P_->l_car) {
+                    long px0_ = in_car ? P_->lv_ox : P_->lp_x;
+                    long py0_ = in_car ? P_->lv_oy : P_->lp_y;
+                    if (mp_leash_out(mp_i_, px0_, py0_)) {
+                        if (in_car) {
+                            veh.x = P_->lv_x; veh.y = P_->lv_y;
+                            veh.ox = P_->lv_ox; veh.oy = P_->lv_oy;
+                            veh.vx = 0; veh.vy = 0;
+                        } else {
+                            player.x = P_->lp_x; player.y = P_->lp_y;
+                        }
+                        P_->leashed++;
+                    }
+                }
+                P_->in_up = up; P_->in_down = down;
+                P_->in_left = left; P_->in_right = right;
+                P_->in_fast = fast;
+                }   /* the players' loop */
+                }
+                P_ = &players[0];
+                up = P_->in_up; down = P_->in_down;
+                left = P_->in_left; right = P_->in_right;
+                fast = P_->in_fast;
                 /* The traffic runs on the SAME tick as the player and outside
                  * the walk_mode test, so the city keeps moving while the free
                  * camera is being flown around it.
@@ -9774,8 +10877,8 @@ int main(void)
                      * of the dice - and nothing if a line is being said. */
                     {
                         static unsigned long kills_seen;
-                        if (score.kills != kills_seen) {
-                            kills_seen = score.kills;
+                        if (P_->score.kills != kills_seen) {
+                            kills_seen = P_->score.kills;
                             if (kf_ticks[0] != -1 || inf_w) {
                                 int x_ = voice_rand();
                                 gta_audio_speak(&voice, 7 + (x_ & 3),
@@ -9786,6 +10889,7 @@ int main(void)
                     script_pl_x = player.x;
                     script_pl_firing = ARMED_NOW;
                     script_pl_y = player.y;
+                    if (!match.on)  /* a match has no jobs (M4) */
                     gta_script_tick(&script, in_car ? veh.ox : player.x,
                                     in_car ? veh.oy : player.y,
                                     !in_car && !enter_anim);
@@ -9794,7 +10898,7 @@ int main(void)
                             veh.remap = script_respray_to;
                             veh.dmg_bits = 0;      /* out of the shop clean */
                             veh.damage = 0;
-                            gta_score_clear_heat(&score);
+                            gta_score_clear_heat(&P_->score);
                             printf("gta: resprayed - colour %d, and the heat "
                                    "is gone\n", script_respray_to);
                             fflush(stdout);
@@ -9804,7 +10908,7 @@ int main(void)
                     arrow_tick(&view, in_car ? veh.ox : player.x,
                                in_car ? veh.oy : player.y,
                                in_car, veh.len);
-                    gta_traffic_set_wanted(&traffic, score.level,
+                    gta_traffic_set_wanted(&traffic, P_->score.level,
                                            in_car || enter_anim == 2);
                     gta_peds_set_player(&peds, in_car ? veh.ox : player.x,
                                         in_car ? veh.oy : player.y,
@@ -9880,7 +10984,7 @@ int main(void)
                     {
                         int bust_now_ = 0;
                         if (bust_timer == 0 && foot_arrest == 0 &&
-                            score.level > 0 && peds.cop_shoot == 0 &&
+                            P_->score.level > 0 && peds.cop_shoot == 0 &&
                             gta_peds_cop_event(&peds)) {
                             if (in_car)
                                 bust_now_ = 1;  /* the pull already ran */
@@ -9944,8 +11048,8 @@ int main(void)
                         kf_ticks[0] = -1;   /* the original's routine clears it */
                         if (jail_free)
                             jail_free = 0;      /* the card is spent instead */
-                        else if (score.multiplier > 1)
-                            score.multiplier /= 2;
+                        else if (P_->score.multiplier > 1)
+                            P_->score.multiplier /= 2;
                         for (k = 1; k < GTA_WEAPON_COUNT; k++) ammo[k] = 0;
                         weapon = 0;
                         fire_held = 0;
@@ -9963,10 +11067,10 @@ int main(void)
                             int n_, any_ = 0;
                             snprintf(rec_, sizeof rec_, "%s: ", text_or("crimes", "Crimes"));
                             for (k = 2; k < 10 && k < GTA_CRIME_COUNT; k++) {
-                                if (!score.crimes[k]) continue;
+                                if (!P_->score.crimes[k]) continue;
                                 n_ = (int)strlen(rec_);
                                 snprintf(rec_ + n_, sizeof rec_ - n_, "%s %ld, ",
-                                         text_or(bk_[k], bk_[k]), score.crimes[k]);
+                                         text_or(bk_[k], bk_[k]), P_->score.crimes[k]);
                                 any_ = 1;
                             }
                             n_ = (int)strlen(rec_);
@@ -9977,13 +11081,13 @@ int main(void)
                             }
                         }
                         printf("gta: BUSTED - multiplier %d, weapons gone,"
-                               " crimes this life:", score.multiplier);
+                               " crimes this life:", P_->score.multiplier);
                         for (k = 0; k < GTA_CRIME_COUNT; k++)
-                            if (score.crimes[k]) printf(" %d x%ld", k, score.crimes[k]);
+                            if (P_->score.crimes[k]) printf(" %d x%ld", k, P_->score.crimes[k]);
                         printf("\n");
                         fflush(stdout);
-                        gta_score_clear_heat(&score);
-                        gta_score_new_life(&score);
+                        gta_score_clear_heat(&P_->score);
+                        gta_score_new_life(&P_->score);
                     }
                     if (bust_timer > 0 && --bust_timer == 0) {
                         /* The card is over: out of the car, and to the
@@ -10166,7 +11270,7 @@ int main(void)
                         door_tick = -1;
                         gta_weapons_wreck_car(&weapons, wi, wx, wy, wface,
                                               player.layer, &peds, &traffic,
-                                              &score, 1);
+                                              &P_->score, 1);
                         /* AND THE SCRAP STAYS THERE. His car is not in the
                          * fleet while he is driving it, so without this the
                          * one car in the city he is guaranteed to be looking
@@ -10186,16 +11290,16 @@ int main(void)
                         fflush(stdout);
                     }
                 }
-                gta_score_tick(&score);
-                if (score.gouranga) {
+                gta_score_tick(&P_->score);
+                if (P_->score.gouranga) {
                     /* GOURANGA! - FXT 8787 in the big message, as the
                      * original's the original's routine puts it up */
                     const char *g_ = gta_text_get(&texts,
                                                   GTA_SCORE_GOURANGA_TEXT);
-                    score.gouranga = 0;
+                    P_->score.gouranga = 0;
                     big_show(g_ ? g_ : "GOURANGA!");
                     printf("gta: GOURANGA! +%ld, score %ld\n",
-                           GTA_SCORE_GOURANGA * score.multiplier, score.score);
+                           GTA_SCORE_GOURANGA * P_->score.multiplier, P_->score.score);
                     fflush(stdout);
                 }
                 hud_weapon = weapon;
@@ -10206,16 +11310,23 @@ int main(void)
                 {
                     int o_;
                     for (o_ = 0; o_ < peds.owed_n; o_++) {
-                        gta_score_event(&score,
+                        gta_score_event(&P_->score,
                             gta_peds_score_type(&peds, peds.owed_hit[o_]),
                             GTA_SCORE_REASON_BURNED);
-                        gta_score_crime(&score, GTA_CRIME_MURDER);
+                        gta_score_crime(&P_->score, GTA_CRIME_MURDER);
                     }
                 }
                 /* The bullets fly after the people have moved, in the
                  * original's order: peds, cars, then the block. */
                 amiga_wd_set(AMIGA_WD_PHASE_WEAPONS);
-                gta_weapons_tick(&weapons, &nav, &peds, &traffic, &tiles, &score);
+                {
+                    int k_;
+                    for (k_ = 0; k_ < GTA_WEAPONS_TARGETS; k_++)
+                        weapons.scores[k_] = mp_count > 1 && k_ < mp_count
+                                           ? &players[k_].score : 0;
+                }
+                gta_weapons_tick(&weapons, &nav, &peds, &traffic, &tiles, &P_->score);
+                weapons.blast_by = -1;  /* later blasts this tick are nobody's shot */
                 gta_marks_tick(&marks, &nav, &peds, &weapons);
                 /* THE SIREN - see GTA_SND_SIREN: the nearest police car
                  * with its siren on (a DISPATCHED one here, cop >= 2 - the
@@ -10401,6 +11512,16 @@ int main(void)
                     }
                 }
                 amiga_wd_set(AMIGA_WD_PHASE_PLAYER);
+                if (mp_boot) { mp_boot = 0; mp_boot_apply(); }
+                gta_arena_tick(&pickups, in_car ? veh.ox : player.x, in_car ? veh.oy : player.y, in_car); /* MP-HOOK A */
+                /* EVERY PLAYER OPENS CRATES (M4): the block below once per
+                 * living player, P_ at him. */
+                {
+                int mp_c_;
+                for (mp_c_ = 0; mp_c_ < mp_count; mp_c_++) {
+                P_ = &players[mp_c_];
+                if (P_->respawn > 0 || match.over)
+                    continue;
                 if (pickups.n > 0 && bust_timer == 0) {
                     long px_ = in_car ? veh.ox : player.x;
                     long py_ = in_car ? veh.oy : player.y;
@@ -10437,6 +11558,7 @@ int main(void)
                             refuse = player_armour >= 3;
                         } else if (kind_ == GTA_PICKUP_JAILFREE) {
                             refuse = jail_free != 0;
+                        } else if (kind_ == GTA_ARENA_HEALTH) { refuse = player_health >= GTA_ARENA_HEALTH_MAX; /* MP-HOOK A */
                         }
                         if (refuse) {
                             static int said;
@@ -10525,9 +11647,9 @@ int main(void)
                                     weapon = kind_;
                             }
                         } else if (kind_ == GTA_PICKUP_BRIBE) {
-                            gta_score_clear_heat(&score);
+                            gta_score_clear_heat(&P_->score);
                         } else if (kind_ == GTA_PICKUP_MULTIPLIER) {
-                            score.multiplier++;
+                            P_->score.multiplier++;
                         } else if (kind_ == GTA_PICKUP_JAILFREE) {
                             jail_free = 1;
                         } else if (kind_ >= GTA_PICKUP_SPEED && kind_ <= 8) {
@@ -10551,6 +11673,7 @@ int main(void)
                                    "has it now\n");
                         } else if (kind_ == GTA_PICKUP_ARMOUR) {
                             player_armour = 3;
+                        } else if (kind_ == GTA_ARENA_HEALTH) { gta_arena_heal(&player_health, amount_); /* MP-HOOK A */
                         } else if (kind_ == GTA_PICKUP_LIFE || kind_ == 15) {
                             if (player_lives < 99) player_lives++;
                             /* the original's routine case 0xf: [life+] and line 0xb */
@@ -10563,6 +11686,9 @@ int main(void)
                         }
                     }
                 }
+                }   /* the players' crates */
+                P_ = &players[0];
+                }
                 /* THE PLAYER AS A TARGET, AND THE COPS' ORDERS. */
                 {
                     int hb_, hc_, bl_, bu_;
@@ -10574,12 +11700,15 @@ int main(void)
                                            in_car ? veh.oy : player.y,
                                            player.layer, in_car,
                                            veh.len / 2, veh.wid / 2);
-                    gta_peds_set_cop_shoot(&peds, score.level >= 4 ? 2
-                                           : (armed_ || score.level >= 3) ? 1 : 0);
+                    gta_peds_set_cop_shoot(&peds, P_->score.level >= 4 ? 2
+                                           : (armed_ || P_->score.level >= 3) ? 1 : 0);
                     while ((si_ = gta_peds_cop_shot(&peds, &sx_, &sy_, &sl_, &sa_)) >= 0)
                         if (gta_weapons_fire(&weapons, 1, sx_, sy_, sl_,
                                              sa_, 0, si_))
                             gta_audio_play(&sfx, GTA_SND_PISTOL, 56, 0);
+                    if (mp_count > 1) {
+                        mp_damage_tick();
+                    } else {
                     gta_weapons_player_damage(&weapons, &hb_, &hc_, &bl_, &bu_);
                     if (bust_timer == 0) {
                         int k_;
@@ -10630,11 +11759,12 @@ int main(void)
                             for (k_ = 1; k_ < GTA_WEAPON_COUNT; k_++) ammo[k_] = 0;
                             weapon = 0;
                             fire_held = 0;
-                            gta_score_clear_heat(&score);
+                            gta_score_clear_heat(&P_->score);
                             printf("gta: WASTED - lives left %d\n", player_lives - 1);
                             fflush(stdout);
                         }
                     }
+                    }   /* single player */
                 }
                 if (in_car) {
                     long avx = veh.vx < 0 ? -veh.vx : veh.vx;
@@ -10651,7 +11781,7 @@ int main(void)
                         gta_audio_play(&sfx, GTA_SND_DEATH, 64, 0);
                         for (k = 0; k < ph; k++) {
                             /* scored by what he was (the original's routine) */
-                            award = gta_score_event(&score,
+                            award = gta_score_event(&P_->score,
                                         k < peds.ram_n
                                         ? gta_peds_score_type(&peds,
                                                               peds.ram_hit[k])
@@ -10672,19 +11802,21 @@ int main(void)
                              * A MOTORCYCLE FILES NOTHING - the original
                              * skips the report when the vehicle is one. */
                             if (tiles.cars[veh.model].vtype != GTA_VEH_BIKE)
-                                gta_score_crime(&score, GTA_CRIME_RUNOVER);
+                                gta_score_crime(&P_->score, GTA_CRIME_RUNOVER);
                         }
                         printf("gta: ran over %d - %ld so far, %ld points"
                                " (score %ld, heat %d)\n", ph,
-                               peds.stat_runover, award, score.score,
-                               score.heat);
+                               peds.stat_runover, award, P_->score.score,
+                               P_->score.heat);
                         fflush(stdout);
                     }
                 }
                 sim_accum -= (unsigned long)SIM_US;
                 ticks++;
                 sim_ticks++;
+                g_sim_ticks = sim_ticks;
                 text_displays_tick();
+                gta_mphud_tick(&gta_mphud_state, in_car ? veh.ox : player.x, in_car ? veh.oy : player.y); /* MP-HOOK E */
                 /* THE DISTRICT - the original's routine asks every tick and a change
                  * puts the new name up as kind 2 (the original's routine:166-183) */
                 {
@@ -10763,7 +11895,7 @@ int main(void)
                      * size. */
                     printf("gta: police - wanted %d, %d chasing, %d on patrol,"
                            " sent %ld made %ld released %ld\n",
-                           score.level, traffic.n_cop_chasing,
+                           P_->score.level, traffic.n_cop_chasing,
                            traffic.n_cop_patrol, traffic.stat_cops_sent,
                            traffic.stat_cops_made, traffic.stat_cops_released);
                     gta_traffic_police_report(&traffic);
@@ -10928,7 +12060,7 @@ int main(void)
                                      weapons.stat_car, weapons.stat_wall,
                                      weapons.stat_expired, weapons.stat_expl,
                                      peds.stat_punched, weapon, ammo[weapon],
-                                     score.score);
+                                     P_->score.score);
                             log_line(ln);
                         }
                     }
@@ -11045,6 +12177,40 @@ int main(void)
                     dump_frame(GTA_DIR "pedstuck.raw", chunky, pitch,
                                SCREEN_W, SCREEN_H, tiles.palette);
                 }
+                /* THE MISSION CARS ARRIVE WHEN HE DOES. One a tick at most (it was a frame:
+                 * DETERMINISM_AUDIT.md, MP-HOOK D), and
+                 * each only once - see gta_mcar for why they cannot just be parked
+                 * at load time. */
+                {
+                    int mc_ = gta_script_due_car(&script,
+                                    in_car ? veh.ox : player.x,
+                                    in_car ? veh.oy : player.y, 11);
+                    if (mc_ >= 0) {
+                        const gta_mcar *c_ = &script.mcar[mc_];
+                        unsigned long h_ = gta_traffic_abandon(&traffic, c_->model,
+                                                c_->x, c_->y, c_->angle, c_->layer,
+                                                -1, 0);
+                        if (h_) {
+                            /* AND THE DECLARATION LEARNS WHICH CAR IT IS. It never
+                             * did: every PARKED car went into the fleet nameless,
+                             * so SETBOMB 297, IS_GOAL_DEAD 297 and ARROWCAR 297 all
+                             * asked about a handle of 0 and got nothing - found by
+                             * the speed-bomb test, 2026-09-25. A PARKED_ON that runs
+                             * later sees the handle and does not make it twice. */
+                            gta_decl *d_ = (gta_decl *)gta_script_by_line(&script,
+                                                                          c_->line);
+                            if (d_ && !d_->handle)
+                                d_->handle = h_;
+                            printf("gta: script - mission car (line %d, model %d) "
+                                   "put down at (%ld,%ld), car %lu\n", c_->line,
+                                   c_->model, c_->x >> 16, c_->y >> 16, h_);
+                        } else
+                            printf("gta: script - no room for mission car line %d\n",
+                                   c_->line);
+                        fflush(stdout);
+                    }
+                }
+                if (gta_hash_every) gta_hash_tick(sim_ticks, players, mp_count, &traffic, &peds, &weapons, &pickups, &trains, &service, &script, log_line); /* MP-HOOK D */
             }
             /* `now` was read before any of the simulation ran, so this covers
              * the player, the traffic and the periodic reports together. */
@@ -11053,8 +12219,7 @@ int main(void)
         }
 
         if (walk_mode) {
-            view.cam_x = player.x;
-            view.cam_y = player.y;
+            cam_follow();
         } else {
             speed = fast ? SCROLL_FAST : SCROLL_SLOW;
             if (up)    dy -= speed;
@@ -11064,6 +12229,29 @@ int main(void)
             if (dx || dy)
                 gta_render_move(&view, dx, dy);
         }
+        gta_arena_clamp_cam(&view.cam_x, &view.cam_y); /* MP-HOOK A */
+        /* SPLIT SCREEN (MULTIPLAYER_PLAN.md 5a): when the two players are
+         * too far apart for one picture, everything below - queueing the
+         * sprites and drawing - runs once per player, each into his own
+         * strip of the window with the camera on him. The zoom is the same
+         * for both, so the renderer's lid cache is shared and never rebuilt
+         * (no zoom change, see mp_leash_out). */
+        {
+        int pass_, passes_ = mp_split ? 2 : 1;
+        unsigned long pa = amiga_uclock_us();
+        unsigned long c0 = bench_blit_us, pb;
+        for (pass_ = 0; pass_ < passes_; pass_++) {
+        if (mp_split) {
+            long qx_, qy_;
+            mp_pos(pass_, &qx_, &qy_);
+            view.cam_x = qx_;
+            view.cam_y = qy_;
+            gta_arena_clamp_cam(&view.cam_x, &view.cam_y); /* MP-HOOK A */
+            mode_apply(&view);
+            split_target(&view, pass_);
+            gta_mphud_state.self = pass_;
+            P_ = &players[pass_];
+        }
 
         /* The player is queued every frame, in both modes - in camera mode he
          * stays where he was left, which is what makes "walk there, then look
@@ -11071,40 +12259,9 @@ int main(void)
         /* The splats are ground marks: under everybody. */
         gta_marks_draw(&marks, &view);
         gta_weapons_draw_ground(&weapons, &view);
-        /* THE MISSION CARS ARRIVE WHEN HE DOES. One a frame at most, and
-         * each only once - see gta_mcar for why they cannot just be parked
-         * at load time. */
-        {
-            int mc_ = gta_script_due_car(&script,
-                            in_car ? veh.ox : player.x,
-                            in_car ? veh.oy : player.y, 11);
-            if (mc_ >= 0) {
-                const gta_mcar *c_ = &script.mcar[mc_];
-                unsigned long h_ = gta_traffic_abandon(&traffic, c_->model,
-                                        c_->x, c_->y, c_->angle, c_->layer,
-                                        -1, 0);
-                if (h_) {
-                    /* AND THE DECLARATION LEARNS WHICH CAR IT IS. It never
-                     * did: every PARKED car went into the fleet nameless,
-                     * so SETBOMB 297, IS_GOAL_DEAD 297 and ARROWCAR 297 all
-                     * asked about a handle of 0 and got nothing - found by
-                     * the speed-bomb test, 2026-09-25. A PARKED_ON that runs
-                     * later sees the handle and does not make it twice. */
-                    gta_decl *d_ = (gta_decl *)gta_script_by_line(&script,
-                                                                  c_->line);
-                    if (d_ && !d_->handle)
-                        d_->handle = h_;
-                    printf("gta: script - mission car (line %d, model %d) "
-                           "put down at (%ld,%ld), car %lu\n", c_->line,
-                           c_->model, c_->x >> 16, c_->y >> 16, h_);
-                } else
-                    printf("gta: script - no room for mission car line %d\n",
-                           c_->line);
-                fflush(stdout);
-            }
-        }
         gta_pickups_draw(&pickups, &view, 12);
-        gta_script_draw(&script, &view, 12);
+        if (!match.on)
+            gta_script_draw(&script, &view, 12);
         cranes_draw(&view);
         red_arrow_draw(&view, in_car ? veh.ox : player.x,
                        in_car ? veh.oy : player.y, player.layer,
@@ -11112,6 +12269,8 @@ int main(void)
         arrow_draw(&view, in_car ? veh.ox : player.x,
                    in_car ? veh.oy : player.y, player.layer,
                    in_car, veh.len);
+        gta_mphud_arrows(&gta_mphud_state, &view, arrow_sprite, in_car ? veh.ox : player.x, in_car ? veh.oy : player.y, /* MP-HOOK E */
+                         player.layer, arrow_standoff(&view, in_car, veh.len), render_w(), render_h(), zoom_eff()); /* MP-HOOK E */
         gta_peds_draw(&peds, &view);
         /* THE CAR BEING ENTERED IS STILL A CAR.
          *
@@ -11132,6 +12291,14 @@ int main(void)
          * Carnage3D gets from its eSpriteDrawOrder_CarPassenger. A convertible
          * would want the other order; we do not draw a seated player at all
          * yet, so that distinction has nowhere to show up (see LEFTOFF). */
+        /* EVERY PLAYER IS DRAWN (MULTIPLAYER_PLAN.md M3), the block below
+         * once per player with P_ at him. */
+        {
+        int mp_d_;
+        for (mp_d_ = 0; mp_d_ < mp_count; mp_d_++) {
+        P_ = &players[mp_d_];
+        if (P_->respawn > 0 || (P_->immune & 4))
+            continue;   /* dead, or the blink of the two safe seconds */
         {
             /* THE CAR HE IS GETTING OUT OF IS HIS CAR STILL - drawn from
              * `veh`, with its door on the exit's own clock - until the exit
@@ -11166,11 +12333,12 @@ int main(void)
                                 || (pi->convertible & 1) || vault == 1);
 
             if (!in_car && !on_top && vault != 2 && trains.pl_on < 0 && !player_drown)
-                gta_render_add_sprite(&view, player.x, player.y, player.layer,
+                gta_render_add_sprite_r(&view, player.x, player.y, player.layer,
                                       gta_player_grid(&player),
                                       armed_sprite(&player, punch_left,
                                                    ARMED_NOW),
-                                      gta_player_draw_angle(&player));
+                                      gta_player_draw_angle(&player),
+                                      mp_shirt[P_ - players]);
             if (car_shown && pi->sprite_index >= 0) {
                 int car_pal = car_remap >= 0 && car_remap < GTA_CAR_REMAPS
                             ? (int)pi->remap8[car_remap] : 0;
@@ -11244,13 +12412,17 @@ int main(void)
                                           (car_ang + GTA_SPRITE_ART_SOUTH)
                                           & 255);
                 else
-                    gta_render_add_sprite(&view, player.x, player.y,
+                    gta_render_add_sprite_r(&view, player.x, player.y,
                                           player.layer,
                                           gta_player_grid(&player),
                                           armed_sprite(&player, punch_left,
                                                        ARMED_NOW),
-                                          gta_player_draw_angle(&player));
+                                          gta_player_draw_angle(&player),
+                                          mp_shirt[P_ - players]);
             }
+        }
+        }   /* the players' draw loop */
+        P_ = &players[0];
         }
 
         /* Cars after the player, so that if the sprite list ever fills the
@@ -11275,19 +12447,27 @@ int main(void)
          * changed would be free frames per second and a dishonest measurement;
          * the place to earn that back is Phase 7, with a dirty-rectangle
          * scheme that is measured rather than assumed. */
-        {
-            unsigned long pa = amiga_uclock_us();
-            unsigned long c0 = bench_blit_us, pb;
-
+        if (!mp_split)
             mode_apply(&view);
-            amiga_wd_set(AMIGA_WD_PHASE_RENDER);
-            gta_render_frame(&view);
+        amiga_wd_set(AMIGA_WD_PHASE_RENDER);
+        gta_render_frame(&view);
+        gta_arena_shade(&view, player.layer); /* MP-HOOK A */
+        P_ = &players[0];
+        }   /* the passes */
+        if (mp_split) {
+            split_line();
+            mode_apply(&view);
+            cam_follow();
+            gta_mphud_state.self = 0;
+        }
+        {
             pb = amiga_uclock_us();
             amiga_wd_set(AMIGA_WD_PHASE_PRESENT);
             present_frame(&view, &player, walk_mode);
             prof_ren_us += pb - pa;
             prof_pre_us += amiga_uclock_us() - pb;
             prof_c2p_us += bench_blit_us - c0;
+        }
         }
         frames++;
 
@@ -11352,6 +12532,7 @@ int main(void)
     /* each step logged: ESC once looked like a hang to the developer, and a
      * silent shutdown cannot say which part it stopped in */
     log_line("gta: exit - screen");
+    amiga_joy_close();
     amigagfx_close();
     gta_render_free(&view);
     log_line("gta: exit - audio");

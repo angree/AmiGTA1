@@ -1,0 +1,17 @@
+wait 30
+goto 62 74
+face 0
+wait 10
+p2spawn 24 0
+wait 20
+film 1
+wait 330
+film 1
+wait 10
+goto 63 61
+wait 60
+film 1
+wait 10
+p2 wait 30
+p2 run 300 1 0 0 0
+p2 wait 200

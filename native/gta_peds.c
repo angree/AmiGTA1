@@ -70,6 +70,7 @@ void gta_peds_init(gta_peds *ps, const gta_tiles *t, unsigned long seed)
         ps->p[i].alive = 0;
     ps->tiles = t;
     ps->nav = 0;
+    ps->crowd = 0;  /* MP-HOOK A */
     ps->ped_base = gta_tiles_sprite_base(t, 7);
     ps->ped_count = gta_tiles_sprite_count(t, 7);
     ps->rng = seed ? seed : 1UL;
@@ -461,7 +462,7 @@ static int spawn_one(gta_peds *ps, int cbx, int cby)
     int i = free_slot(ps);
     int x0 = cbx - ps->view_hw - 1, x1 = cbx + ps->view_hw + 1;
     int y0 = cby - ps->view_hh - 1, y1 = cby + ps->view_hh + 1;
-    int edge, bx, by, heading;
+    int edge, bx, by, heading, z;
     long x, y;
 
     if (i < 0)
@@ -497,7 +498,13 @@ static int spawn_one(gta_peds *ps, int cbx, int cby)
      * 16..48 counter that lined people up. */
     x = ((long)bx * 32 + 4 + (long)(rng_next(ps) % 24)) << 16;
     y = ((long)by * 32 + 4 + (long)(rng_next(ps) % 24)) << 16;
-    if (!pavement_at(ps, x, y, 2))
+    /* ON THE PLAYER'S LEVEL. This was layer 2, the ground of Liberty City
+     * and Vice City - and San Andreas' hills put most of its pavement
+     * higher, so a game started there (the park at layer 5) made nobody at
+     * all: "spawned 0" for the whole run (DESKTOP-GAME-1060, 2026-12-10).
+     * The player stands on 2 in the flat cities, so they are unchanged. */
+    z = ps->pl_layer >= 1 && ps->pl_layer < GTA_MAP_LAYERS ? ps->pl_layer : 2;
+    if (!pavement_at(ps, x, y, z))
         return 0;
     {
         /* nothing already standing there */
@@ -510,7 +517,7 @@ static int spawn_one(gta_peds *ps, int cbx, int cby)
                 return 0;
         }
     }
-    ped_reset(ps, &ps->p[i], x, y, 2, heading, -1);
+    ped_reset(ps, &ps->p[i], x, y, z, heading, -1);
     ps->stat_spawned++;
     ps->spawned_since_retire = 1;
     /* EVERY PASSER-BY MADE IS COUNTED, line or no line; the hundredth
@@ -933,6 +940,21 @@ static void stuck_log(gta_peds *ps, gta_ped *p, int i)
     }
 }
 
+void gta_peds_set_cam2(gta_peds *ps, int on, long x, long y)
+{
+    ps->cam2_on = on;
+    ps->cam2_bx = (int)(x >> 21);
+    ps->cam2_by = (int)(y >> 21);
+}
+
+/* Is block (bx,by) within `grow` blocks of the view round (cbx,cby)? */
+static int ped_view_has(const gta_peds *ps, int cbx, int cby, int bx, int by,
+                        int grow)
+{
+    return bx >= cbx - ps->view_hw - grow && bx <= cbx + ps->view_hw + grow
+        && by >= cby - ps->view_hh - grow && by <= cby + ps->view_hh + grow;
+}
+
 void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
 {
     int cbx = (int)(cam_x >> 21), cby = (int)(cam_y >> 21);
@@ -961,8 +983,9 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
          * grown) with its 30-frame clock would have thrown most of a
          * twelve-strong pool away unborn. */
         bx = (int)(p->x >> 21); by = (int)(p->y >> 21);
-        in_view = bx >= cbx - ps->view_hw - 2 && bx <= cbx + ps->view_hw + 2
-               && by >= cby - ps->view_hh - 2 && by <= cby + ps->view_hh + 2;
+        in_view = ped_view_has(ps, cbx, cby, bx, by, 2)
+               || (ps->cam2_on
+                   && ped_view_has(ps, ps->cam2_bx, ps->cam2_by, bx, by, 2));
         if (in_view) {
             p->offscreen = 0;
         } else {
@@ -977,8 +1000,11 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
                     /* THE LINE STAYS, as GTA8.EXE's did (52 s, off
                      * screen at times): only the far backstop lets it go */
                     && !(p->krishna && ps->kr_leader >= 0))
-                || bx < cbx - 24 || bx > cbx + 24
-                || by < cby - 24 || by > cby + 24)) {
+                || ((bx < cbx - 24 || bx > cbx + 24
+                     || by < cby - 24 || by > cby + 24)
+                    && (!ps->cam2_on
+                        || bx < ps->cam2_bx - 24 || bx > ps->cam2_bx + 24
+                        || by < ps->cam2_by - 24 || by > ps->cam2_by + 24)))) {
                 p->alive = 0;
                 ps->spawned_since_retire = 0;
                 continue;
@@ -1722,9 +1748,14 @@ void gta_peds_tick(gta_peds *ps, const gta_map *m, long cam_x, long cam_y)
     /* THE SPAWNER: while the pool has room, one attempt a tick and a second
      * when nothing has been let go since the last birth - the original's
      * own spawn rule. */
-    if (alive < GTA_PED_CROWD) {
-        if (!spawn_one(ps, cbx, cby) && !ps->spawned_since_retire)
-            spawn_one(ps, cbx, cby);
+    if (alive < (ps->crowd ? (ps->crowd < 0 ? 0 : ps->crowd) : GTA_PED_CROWD)) {  /* MP-HOOK A */
+        int sbx = cbx, sby = cby;
+        if (ps->cam2_on && (ps->spawn_alt ^= 1)) {
+            sbx = ps->cam2_bx;
+            sby = ps->cam2_by;
+        }
+        if (!spawn_one(ps, sbx, sby) && !ps->spawned_since_retire)
+            spawn_one(ps, sbx, sby);
     }
 
     /* ...and nobody is left standing inside anybody else. */

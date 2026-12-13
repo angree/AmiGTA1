@@ -1,0 +1,9 @@
+# mp_menu.txt - the title's MULTIPLAYER page: open it, pick the arena
+# sa_hill in San Andreas (deathmatch, 5 kills, 5 min are the defaults), START.
+# Pass: menu0..3.raw show the pages, the log says "multiplayer from the
+# title", "player 2 joins", "match - deathmatch to 5, 300 s".
+menukeys dump down down down ret dump down down down right right right right dump down down dump ret
+wait 150
+film 1
+wait 200
+film 1

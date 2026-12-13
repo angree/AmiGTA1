@@ -1,0 +1,24 @@
+wait 30
+mphud 4
+wait 40
+film 1
+run 40 1 0 0 0
+run 20 0 0 1 0
+run 60 1 0 0 0
+wait 5
+film 1
+wait 60
+film 1
+mode 0
+wait 10
+film 1
+wait 140
+film 1
+mode 3
+wait 10
+film 1
+mphud 0
+wait 5
+film 1
+mode 2
+wait 10

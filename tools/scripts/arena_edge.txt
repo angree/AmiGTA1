@@ -1,0 +1,41 @@
+# arena_edge.txt - MULTIPLAYER_PLAN.md phase M2 (stream A), Liberty City level 0.
+# Needs Work:GTADATA/arenas.ini with [lc_test] (tools/arenas.ini).
+# Pass: "arena lc_test ON"; the pistol crate at (104,119) "taken" then
+# "back at (104,119)" 10 s later and taken again; the health crate gives
+# "+50, health now 90"; on foot and in a car, "at the edge" lines whose
+# y stays at or below 4287 px (the last row inside) while he runs/drives on.
+arena lc_test
+wait 50
+# the pistol crate beside the start: take it, step off, wait 12 s, take it again
+goto 104 119
+wait 25
+goto 105 119
+wait 600
+goto 104 119
+wait 25
+goto 105 119
+# the health crate: hurt first so it is not refused at full health
+hurt 60
+goto 108 124
+wait 25
+# ON FOOT into the south edge, down the avenue at x=106 (it goes on to y=137)
+goto 106 130
+face 128
+wait 10
+run 250 1 0 0 0
+film 1
+wait 10
+# IN A CAR into the same edge
+goto 105 124
+face 0
+wait 10
+park 0 0 -40 0
+wait 5
+enter
+wait 120
+goto 106 124 face 128
+wait 10
+run 300 1 0 0 0
+film 1
+run 100 1 0 0 0
+wait 10

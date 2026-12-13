@@ -29,6 +29,7 @@
 #include "../native/gta_text.h"
 #include "../native/gta_peds.h"
 #include "../native/gta_career.h"
+#include "../native/gta_arena.h"
 
 static void put_u32le(unsigned char *p, unsigned long v)
 {
@@ -6032,6 +6033,150 @@ static int cmd_career(int argc, char **argv)
     return 0;
 }
 
+/* THE ARENA ON THE HOST (MULTIPLAYER_PLAN.md 2, stream A).
+ *   gtadump arena <arenas.ini> <name> <map.cmp> <style.til> <w> <h> <out.bmp> [zoom]
+ * Reads the arena exactly as the game does, says for every start and crate
+ * what the player would stand on there, rewrites the navigation grid the
+ * way the game does and checks that every cell outside is a wall and no
+ * cell inside changed, then renders the arena's south-east corner twice -
+ * plain and with the dark outside - and checks that not one pixel inside
+ * the outline differs. Exit 0 only when all of that holds. */
+static const char *arena_ground_name(int g)
+{
+    static const char *const n[8] = { "air", "water", "road", "pavement",
+                                      "field", "building", "6", "7" };
+    return n[g & 7];
+}
+
+static int arena_floor(const gta_nav *nav, int bx, int by, int *g)
+{
+    int z;
+    for (z = 0; z < GTA_MAP_LAYERS; z++) {
+        int k = gta_nav_ground(gta_nav_at(nav, bx, by, z));
+        if (k >= GTA_GROUND_ROAD && k <= GTA_GROUND_FIELD) {
+            *g = k;
+            return z;
+        }
+    }
+    *g = 0;
+    return -1;
+}
+
+static int cmd_arena(const char *ini, const char *name, const char *mapPath,
+                     const char *tilesPath, int w, int h, const char *out,
+                     int zoom_px)
+{
+    gta_arena a;
+    gta_map mp;
+    gta_tiles ti;
+    gta_nav nav;
+    gta_view view;
+    unsigned char *plain, *shaded, *before;
+    int rc, i, bad = 0, x, y, z, floor_z = 2;
+    long out_not_wall = 0, in_changed = 0, px_in_diff = 0, px_out_diff = 0;
+    long sx0, sy0, sx1, sy1;
+
+    rc = gta_arena_load(ini, name, &a);
+    if (rc != 0) {
+        printf("arena %s: load failed (%d)\n", name, rc);
+        return 1;
+    }
+    if (gta_map_load(mapPath, &mp) != 0)
+        return 1;
+    if (gta_tiles_load(tilesPath, &ti) != 0) {
+        gta_map_free(&mp);
+        return 1;
+    }
+    if (gta_nav_build(&nav, &mp) != 0) {
+        printf("arena: no memory for the grid\n");
+        return 1;
+    }
+    printf("arena [%s] city %d (map style %d), rect (%d,%d)-(%d,%d) = %d x %d "
+           "blocks, %d starts, %d crates, cars %d peds %d\n",
+           a.name, a.city, mp.style_number, a.x0, a.y0, a.x1, a.y1,
+           a.x1 - a.x0 + 1, a.y1 - a.y0 + 1, a.n_starts, a.n_crates,
+           a.cars, a.peds);
+    if (a.city != mp.style_number) {
+        printf("  BAD: the arena's city is not this map's\n");
+        bad++;
+    }
+    for (i = 0; i < a.n_starts + a.n_crates; i++) {
+        int bx, by, g, lz, in;
+        const char *what = i < a.n_starts ? "start" : "crate";
+        if (i < a.n_starts) { bx = a.start_x[i]; by = a.start_y[i]; }
+        else { bx = a.crate[i - a.n_starts].bx; by = a.crate[i - a.n_starts].by; }
+        lz = arena_floor(&nav, bx, by, &g);
+        in = bx >= a.x0 && bx <= a.x1 && by >= a.y0 && by <= a.y1;
+        printf("  %s (%d,%d): %s on layer %d%s\n", what, bx, by,
+               lz < 0 ? "NO FLOOR" : arena_ground_name(g), lz,
+               in ? "" : " - OUTSIDE THE RECT");
+        if (lz < 0 || !in || (i < a.n_starts && g != GTA_GROUND_ROAD &&
+                              g != GTA_GROUND_PAVEMENT))
+            bad++;
+        if (i == 0 && lz >= 0)
+            floor_z = lz;
+    }
+
+    before = (unsigned char *)malloc((size_t)GTA_NAV_BYTES);
+    if (!before) return 1;
+    memcpy(before, nav.b, (size_t)GTA_NAV_BYTES);
+    gta_arena_apply_nav(&a, &nav);
+    for (z = 0; z < GTA_MAP_LAYERS; z++)
+        for (y = 0; y < GTA_MAP_DIM; y++)
+            for (x = 0; x < GTA_MAP_DIM; x++) {
+                long k = ((long)z << 16) | ((long)y << 8) | x;
+                if (GTA_ARENA_OUT(x, y)) {
+                    if (gta_nav_ground(nav.b[k]) != GTA_GROUND_BUILDING ||
+                        gta_nav_dirs(nav.b[k]))
+                        out_not_wall++;
+                } else if (nav.b[k] != before[k])
+                    in_changed++;
+            }
+    printf("  grid: %ld cells outside not a wall, %ld cells inside changed\n",
+           out_not_wall, in_changed);
+    if (out_not_wall || in_changed)
+        bad++;
+    free(before);
+
+    plain = (unsigned char *)calloc((size_t)w * h, 1);
+    shaded = (unsigned char *)calloc((size_t)w * h, 1);
+    if (!plain || !shaded) return 1;
+    gta_render_init(&view, &mp, &ti);
+    if (zoom_px > 0)
+        gta_render_set_zoom(&view, zoom_px);
+    gta_render_target(&view, plain, w, h, w);
+    /* the south-east corner, a block in, so two edges are on screen */
+    gta_render_look_at_block(&view, a.x1 - 1, a.y1 - 1);
+    gta_render_frame(&view);
+    memcpy(shaded, plain, (size_t)w * h);
+    view.dst = shaded;
+    gta_arena_shade(&view, floor_z);
+    gta_arena_screen_rect(&view, floor_z, &sx0, &sy0, &sx1, &sy1);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            int d = plain[(long)y * w + x] != shaded[(long)y * w + x];
+            if (x >= sx0 && x < sx1 && y >= sy0 && y < sy1) px_in_diff += d;
+            else px_out_diff += d;
+        }
+    printf("  frame at (%d,%d), floor grid %d: outline x %ld..%ld y %ld..%ld; "
+           "%ld pixels changed inside (must be 0), %ld darkened outside\n",
+           a.x1 - 1, a.y1 - 1, floor_z, sx0, sx1, sy0, sy1, px_in_diff,
+           px_out_diff);
+    if (px_in_diff || !px_out_diff)
+        bad++;
+    if (write_bmp8(out, shaded, w, h, ti.palette) == 0)
+        printf("  wrote %s\n", out);
+    printf("arena [%s]: %s\n", a.name, bad ? "FAILED" : "OK");
+
+    free(plain);
+    free(shaded);
+    gta_render_free(&view);
+    gta_nav_free(&nav);
+    gta_tiles_free(&ti);
+    gta_map_free(&mp);
+    return bad ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 4 && strcmp(argv[1], "stats") == 0)
@@ -6056,6 +6201,11 @@ int main(int argc, char **argv)
 
     if (argc >= 5 && strcmp(argv[1], "column") == 0)
         return cmd_column(argv[2], atoi(argv[3]), atoi(argv[4]));
+
+    if (argc >= 9 && strcmp(argv[1], "arena") == 0)
+        return cmd_arena(argv[2], argv[3], argv[4], argv[5], atoi(argv[6]),
+                         atoi(argv[7]), argv[8],
+                         argc >= 10 ? atoi(argv[9]) : 0);
 
     if (argc >= 9 && strcmp(argv[1], "view") == 0)
         return cmd_view(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]),

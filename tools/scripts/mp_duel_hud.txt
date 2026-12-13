@@ -1,0 +1,14 @@
+wait 30
+goto 62 74
+face 0
+wait 10
+p2spawn 0 -40
+wait 10
+film 1
+weapon 1 60
+fire 200
+film 1
+wait 200
+film 1
+wait 10
+p2 wait 700

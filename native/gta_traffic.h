@@ -1795,6 +1795,10 @@ typedef struct {
      * rectangle expanded by the view half-width", and refuses
      * outright when the answer is yes. */
     int cam_bx, cam_by;
+    /* A SECOND CAMERA (split screen, MULTIPLAYER_PLAN.md 5a): when on, a
+     * car is in view, kept and driven at full rate near EITHER, and the
+     * fleet is topped up round the two in turn. In blocks. */
+    int cam2_on, cam2_bx, cam2_by, spawn_alt;
 
     /* HOW MANY CARS THE FLEET IS ALLOWED, at or below GTA_MAX_CARS.
      *
@@ -2821,5 +2825,8 @@ void gta_traffic_junction_root(const gta_map *m, int bx, int by, int z,
  * a car has no business including. */
 #define GTA_CAR_ART_SOUTH 128
 #define gta_car_draw_angle(c)  (((c)->face + GTA_CAR_ART_SOUTH) & 255)
+
+/* The second view's centre (16.16 world px), or on = 0 for one view. */
+void gta_traffic_set_cam2(gta_traffic *tr, int on, long x, long y);
 
 #endif /* GTA_TRAFFIC_H */

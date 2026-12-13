@@ -129,4 +129,8 @@ void gta_trains_wreck(gta_trains *ts, int t, gta_traffic *tr,
                       void (*sound)(void *ctx, int id, long x, long y),
                       void *ctx);
 
+/* The state of the file's generator (stations' dwell times), for the
+ * determinism hash - gta_hash.c. */
+unsigned long gta_trains_rng_state(void);
+
 #endif /* GTA_TRAIN_H */

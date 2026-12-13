@@ -303,6 +303,10 @@ typedef struct {
     /* THE VIEW, in blocks either side of the camera block, and what the
      * player is doing - the spawner puts people on the edge ahead of him. */
     int view_hw, view_hh;
+    /* A SECOND CAMERA (split screen, MULTIPLAYER_PLAN.md 5a): when on,
+     * people are kept while either view can see them and are born round
+     * the two in turn. cam2_* in blocks. */
+    int cam2_on, cam2_bx, cam2_by, spawn_alt;
     int player_angle, player_moving;
     /* The original's global counters, kept global here too: the gait wheel
      * 1..20, the spawn edge for a standing player, the 8-in-10 heading
@@ -367,6 +371,7 @@ typedef struct {
      * shared by all of them, as the original's table/6 are */
     int gang_aim, gang_side;
     long stat_gang_shots;
+    int crowd;  /* MP-HOOK A: passer-by limit, 0 = GTA_PED_CROWD, -1 = none */
 } gta_peds;
 
 void gta_peds_init(gta_peds *ps, const gta_tiles *t, unsigned long seed);
@@ -538,5 +543,8 @@ int gta_peds_cop_shot(gta_peds *ps, long *x, long *y, int *layer, int *angle);
 
 /* 1 once when a cop at level 4 has caught the player: he is shot. */
 int gta_peds_cop_execute(gta_peds *ps);
+
+/* The second view's centre (16.16 world px), or on = 0 for one view. */
+void gta_peds_set_cam2(gta_peds *ps, int on, long x, long y);
 
 #endif /* GTA_PEDS_H */

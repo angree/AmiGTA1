@@ -66,11 +66,17 @@ for f in "$ROOT"/tools/bin/*.sh "$ROOT"/tools/bin/*.py; do
     copy "tools/bin/$b"
 done
 for f in "$ROOT"/tools/*.c; do copy "tools/$(basename "$f")"; done
+copy tools/arenas.ini            # the multiplayer arenas (ours, v0.7.9)
 for f in "$ROOT"/tools/scripts/*.txt; do copy "tools/scripts/$(basename "$f")"; done
 
 # --- emulator harness ------------------------------------------------------
 for f in "$ROOT"/winuae/*.uae; do copy "winuae/$(basename "$f")"; done
-for f in "$ROOT"/winuae/harness/*.ps1; do copy "winuae/harness/$(basename "$f")"; done
+for f in "$ROOT"/winuae/harness/*.ps1; do
+    # ssh-test.ps1 names a machine on the developer's own network and his
+    # key - private, and of no use to anybody else
+    case "$(basename "$f")" in ssh-test.ps1) continue ;; esac
+    copy "winuae/harness/$(basename "$f")"
+done
 for f in "$ROOT"/winuae/harness/*.py; do copy "winuae/harness/$(basename "$f")"; done
 for f in "$ROOT"/winuae/work-template/*; do
     copy "winuae/work-template/$(basename "$f")"

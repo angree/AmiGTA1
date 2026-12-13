@@ -7,8 +7,10 @@
 # build.sh there), but with the Windows build of bebbo amiga-gcc 6.5.0b in
 # C:\amiga-gcc instead of /opt/amiga inside WSL. Written on 2026-11-26 when the
 # WSL service hung in STOP_PENDING and could not be restarted without admin.
-SRC=/i/GITHUB/Amiga_GTA
-DST=/c/temp/amiga_gta_build
+# GTA_SRC / GTA_BUILD_DIR let a second copy of the tree build beside this one
+# (the multiplayer streams, MULTIPLAYER_PLAN.md 6a, each have their own).
+SRC=${GTA_SRC:-/i/GITHUB/Amiga_GTA}
+DST=${GTA_BUILD_DIR:-/c/temp/amiga_gta_build}
 mkdir -p "$DST/tools/bin" "$DST/native" || exit 1
 cp -r "$SRC/native/." "$DST/native/" || { echo WBUILD_COPY_FAILED; exit 1; }
 cp "$SRC"/tools/*.c "$SRC"/tools/*.h "$DST/tools/" 2>/dev/null

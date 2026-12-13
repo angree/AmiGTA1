@@ -1,0 +1,27 @@
+# mp_respawn.txt - the respawn draw: deathmatch in lc_downtown, player 2
+# dies eight times (mpkill). Pass: "placed at start N ... drawn from M of
+# the farthest" after each death, and the starts differ.
+wait 30
+arena lc_downtown
+wait 10
+p2spawn 0 0
+wait 5
+match 1 50 600
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+mpkill 2
+wait 250
+p2 wait 2500

@@ -95,10 +95,13 @@ compile gta_weapon.c
 compile gta_marks.c
 compile gta_career.c
 compile gta_pickup.c
+compile gta_arena.c
 compile gta_script.c
 compile gta_script_run.c
 compile gta_front.c
 compile gta_font.c
+compile gta_mphud.c
+compile gta_hash.c
 compile gta_text.c
 compile gta_route.c
 compile gta_traffic.c
@@ -132,6 +135,7 @@ OBJS="$OBJS $OBJ/amiga_audio.o"
 
 # The platform layer, carried over from openttd_amiga_68k via Amiga_OpenXCOM.
 compile amiga_gfx.c
+compile amiga_joy.c
 compile amiga_startup.c
 compile amiga_uclock.c
 compile amiga_trap.c
@@ -209,5 +213,14 @@ echo "  LD  build/gtaiff"
 # cost an evening when a stale gta-aga was tested against a fresh source.
 rm -f "$OUT/gta-aga" "$OUT/gta-rtg240" "$OUT/gta-rtg480" "$OUT/gta-rtg"
 
-ls -la "$OUT/AmiGTA" "$OUT/gtabake" "$OUT/gtaprefs" "$OUT/gtaiff"
+# THE MULTIPLAYER LINK PROBE (MULTIPLAYER_PLAN.md 5b, stream C). A program of
+# its own: gta_net.c is not in the game yet, and this is how the link is
+# tested between two emulators before the game depends on it. It opens
+# bsdsocket.library at run time, so it also runs - and says so - on a machine
+# with no TCP/IP stack.
+echo "--- link probe ---"
+m68k-amigaos-gcc $CFLAGS -o "$OUT/netprobe" "$ROOT/tools/netprobe.c" "$NATIVE/gta_net.c"
+echo "  LD  build/netprobe"
+
+ls -la "$OUT/AmiGTA" "$OUT/gtabake" "$OUT/gtaprefs" "$OUT/gtaiff" "$OUT/netprobe"
 echo "--- NOT stripped, on purpose (see the header of this script) ---"

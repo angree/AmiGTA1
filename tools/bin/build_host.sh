@@ -33,7 +33,7 @@ cd "$ROOT"
 mkdir -p build/host out
 
 WARN="-Wall -Wextra -std=c89 -pedantic -Wno-overlength-strings"
-SRC_COMMON="native/gta_style.c native/gta_map.c native/gta_tiles.c native/gta_render.c native/gta_marks.c native/gta_career.c native/gta_hud.c native/gta_trig.c native/gta_player.c native/gta_car.c native/gta_nav.c native/gta_route.c native/gta_traffic.c native/gta_train.c native/gta_service.c native/gta_vehphys.c native/gta_peds.c native/gta_weapon.c native/gta_pickup.c native/gta_script.c native/gta_script_run.c native/gta_front.c native/gta_font.c native/gta_text.c native/gta_score.c native/gta_sfx.c"
+SRC_COMMON="native/gta_style.c native/gta_map.c native/gta_tiles.c native/gta_render.c native/gta_marks.c native/gta_career.c native/gta_hud.c native/gta_trig.c native/gta_player.c native/gta_car.c native/gta_nav.c native/gta_route.c native/gta_traffic.c native/gta_train.c native/gta_service.c native/gta_hash.c native/gta_vehphys.c native/gta_peds.c native/gta_weapon.c native/gta_pickup.c native/gta_arena.c native/gta_script.c native/gta_script_run.c native/gta_front.c native/gta_font.c native/gta_mphud.c native/gta_text.c native/gta_score.c native/gta_sfx.c"
 
 echo "--- gtadump (release) ---"
 gcc -O2 $WARN -o build/host/gtadump tools/gtadump.c $SRC_COMMON
@@ -66,6 +66,13 @@ gcc -O2 $WARN -o build/host/gtaiff tools/gtaiff.c native/gta_iff.c
 echo "--- prefstest ---"
 gcc -O2 $WARN -o build/host/prefstest tools/prefstest.c native/gta_prefs.c
 ( cd build/host && ./prefstest ) || { echo "prefstest FAILED"; exit 1; }
+
+# THE MULTIPLAYER LINK (native/gta_net.c, MULTIPLAYER_PLAN.md 5b): wire format,
+# the serial framer under noise, UDP over localhost, the serial back end over a
+# socketpair. Not part of the game yet, so not in SRC_COMMON.
+echo "--- nettest ---"
+gcc -O2 $WARN -o build/host/nettest tools/nettest.c native/gta_net.c
+./build/host/nettest || { echo "nettest FAILED"; exit 1; }
 
 if [ "$1" != "release" ]; then
     echo "--- gtadump (asan) ---"

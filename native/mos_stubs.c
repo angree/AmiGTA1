@@ -17,3 +17,8 @@ struct C2P6Args;
 
 void c2p_rect_asm(struct C2PArgs *a) { (void)a; }
 void c2p6_bm_asm(struct C2P6Args *a) { (void)a; }
+
+/* No joystick on the native MorphOS build yet: amiga_joy.c is 68k-only
+ * until its lowlevel.library call is tried under the PowerPC SDK. */
+int  amiga_joy_read(int port) { (void)port; return -1; }
+void amiga_joy_close(void) { }

@@ -1,0 +1,12 @@
+wait 30
+arena lc_test
+wait 10
+p2spawn 0 0
+wait 5
+match 1 5 20
+wait 50
+film 1
+wait 1000
+film 1
+wait 10
+p2 wait 1200
